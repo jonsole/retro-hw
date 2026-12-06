@@ -16,6 +16,7 @@ Each machine documents its own instantiation: the registers that drive a core, t
 | Sigma-delta modulator | `rtl/sigma_delta2.v` | [spec/sigma_delta2.md](spec/sigma_delta2.md) | [guide/sigma_delta2.md](guide/sigma_delta2.md) |
 | FT232H interface | `rtl/ft232h_if.v` | [spec/ft232h_if.md](spec/ft232h_if.md) | [guide/ft232h_if.md](guide/ft232h_if.md) |
 | Link command and escape decoder | `rtl/slip_rx.v` | [spec/slip_rx.md](spec/slip_rx.md) | [guide/slip_rx.md](guide/slip_rx.md) |
+| Link port: an FT232H or a Raspberry Pi in the socket | `rtl/link_port.v`, `rtl/pi_port.v` | [spec/link_port.md](spec/link_port.md) | [guide/link_port.md](guide/link_port.md) |
 | Serial link (FIFOs and decoder) | `rtl/serial_link.v` | [spec/serial_link.md](spec/serial_link.md) | [guide/serial_link.md](guide/serial_link.md) |
 | Sprite fetcher | `rtl/sprite_fetch.v` | [spec/sprite_fetch.md](spec/sprite_fetch.md) | [guide/sprite_fetch.md](guide/sprite_fetch.md) |
 | Sprite pixel unit | `rtl/sprite_pix.v` | [spec/sprite_pix.md](spec/sprite_pix.md) | [guide/sprite_pix.md](guide/sprite_pix.md) |
