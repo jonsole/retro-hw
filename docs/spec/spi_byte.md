@@ -1,6 +1,6 @@
 # SPI byte master (spi_byte)
 
-Status: **locked**, revision 1 (6 December 2026; Jon's design decisions in B1, reviewed and built in Vivado by both machines, and a real SD card read with it on the KS3 (B5), PR #26). Changes from here are a revision 2, by request from a machine. `rtl/spi_byte.v` implements it and passes its test. From retro68k's `fpga/rtl/sdspi.v` (main af5f366): the same shifter, clock for clock, without the registers and the select lines.
+Status: **locked**, revision 2 (by retro-z80's request, agreed by retro68k: section 5's advice on the pins was wrong and is corrected, B6; the core is unchanged). Revision 1 (6 December 2026; Jon's design decisions in B1, reviewed and built in Vivado by both machines, and a real SD card read with it on the KS3 (B5), PR #26). Changes from here are a revision 2, by request from a machine. `rtl/spi_byte.v` implements it and passes its test. From retro68k's `fpga/rtl/sdspi.v` (main af5f366): the same shifter, clock for clock, without the registers and the select lines.
 
 `spi_byte` clocks one byte out to an SPI device and one byte in from it, at the same time. It is all the hardware an SD card in SPI mode needs: software does the card's commands, answers and data blocks a byte at a time. It is not tied to SD cards: any SPI mode 0 device can be driven with it.
 
@@ -71,7 +71,7 @@ With `en` low a `go` does nothing. `en` going low while a byte is under way drop
 - A data register: a write strobes `go` with the byte; a read gives `rx` and `busy`.
 - A control register with `en`, `div` and the device select lines, which the wrapper drives itself (for an SD card, active low and only while `en` is set).
 - For an SD card: `div` 125 (400 kHz at 100 MHz) for the card's start-up, then 2. The card's start-up sequence, commands and blocks are software's; retro68k's spec 15 has them.
-- SCLK, MOSI and MISO straight to the pins. Putting the two outputs' registers in the pins' output cells keeps their timing the same from build to build.
+- SCLK, MOSI and MISO straight to the pins. **Do not add a register after `sclk` or `mosi`:** the core takes MISO as it raises its own `sclk`, so a clock's delay to the SCLK pin takes a clock from the device's half period (at `div` 2, 10 of its 20 ns). To keep the input's timing the same from build to build, put the core's MISO register (`miso_q`) in the input pad: in Vivado, `set_property IOB TRUE` on it.
 
 ## 6. Test plan
 
@@ -89,4 +89,5 @@ With `en` low a `go` does nothing. `en` going low while a byte is under way drop
 | B2 | Speed is the CPU's: a 68000 polling `busy` moves 0.3 to 0.5 MB/s. A read-ahead (a read of the data register starts the next byte) or a block mover would be a later revision |
 | B3 | Size in Vivado on the KS2's part, out of context: 29 LUTs and 40 flip-flops, +4.8 ns at 100 MHz. retro68k's whole unit, with its registers, is 117 LUTs |
 | B5 | retro68k's wrapper around the core matches its own unit clock for clock: 0 differences over 400,000 clocks with random bus traffic. On the KS3 it started a real card at 400 kHz and read block 0 at 25 MHz (`div` 2), so the 20 ns of 4.2 is enough on that board with that card. The KS3's internal slot is on the machine's second select line. Vivado on retro68k's part: 29 LUTs, 40 flip-flops, +5.5 ns; its full build is within a few LUTs of before |
+| B6 | Revision 2. Revision 1 said to put the two outputs' registers in the pins' output cells. retro-z80 did so with a register of its own after `sclk` and `mosi`, and on the KS3 at 25 MHz a card started but its block read failed (the start token read as 0x00); at 12.5 MHz it read. The added clock on SCLK moved the card's data a clock later while the core's sampling stayed put. With `sclk` and `mosi` straight from the core, as retro68k always had them, and `miso_q` in the input pad, the same card reads at 25 MHz |
 | B4 | From retro-z80's review: the MISO timing in 4.1 and 4.2 was a clock too generous as first written; corrected. retro-z80's wrapper adds a read-ahead of its own (a read of its data register starts a 0xFF byte), which the ports allow as they are: `go` from the write or the read, `tx` 0xFF for the read |

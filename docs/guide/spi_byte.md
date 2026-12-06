@@ -47,3 +47,4 @@ To read a byte from the device, send 0xFF.
 - **`en` low drops the byte under way.** Deselect the device afterwards: it may have seen part of a byte.
 - **The selects are not in the core.** An SD card wants 74 clocks or more with its select high before the first command: send ten 0xFF bytes with the selects off.
 - **MOSI rests at the last bit sent**, and high after reset.
+- **No register between the core and the SCLK and MOSI pins.** The core samples MISO as it raises its own `sclk`; a clock's delay to the pin costs the card half its time at 25 MHz, and block reads fail. Put the core's `miso_q` in the input pad instead (`IOB TRUE` in Vivado).
