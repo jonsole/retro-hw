@@ -33,6 +33,7 @@ module tb_spi_byte;
     reg [7:0] d_in, d_out;             // shifted in from MOSI; going out on MISO
     integer   d_bits = 0, pulses = 0;
     integer   dly;
+    integer   half_c = 2;              // the half period in force, in clocks
     always @(posedge sclk) begin
         d_in   = {d_in[6:0], mosi};
         d_bits = d_bits + 1;
@@ -47,7 +48,6 @@ module tb_spi_byte;
     end
 
     // ---------------------------------------------------------------- the rules
-    integer half_c = 2;                // the half period in force, in clocks
     reg     sclk_d = 1'b0, mosi_d = 1'b1, busy_d = 1'b0;
     reg [7:0] rx_d = 8'hFF;
     integer run = 0;                   // clocks SCLK has held its level
