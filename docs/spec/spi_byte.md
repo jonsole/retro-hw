@@ -1,6 +1,6 @@
 # SPI byte master (spi_byte)
 
-Status: **draft**, revision 1, Jon's design decisions in (B1), reviewed and built in Vivado by both machines, and a real SD card read with it on the KS3 (B5). `rtl/spi_byte.v` implements it and passes its test. From retro68k's `fpga/rtl/sdspi.v` (main af5f366): the same shifter, clock for clock, without the registers and the select lines.
+Status: **locked**, revision 1 (6 December 2026; Jon's design decisions in B1, reviewed and built in Vivado by both machines, and a real SD card read with it on the KS3 (B5), PR #26). Changes from here are a revision 2, by request from a machine. `rtl/spi_byte.v` implements it and passes its test. From retro68k's `fpga/rtl/sdspi.v` (main af5f366): the same shifter, clock for clock, without the registers and the select lines.
 
 `spi_byte` clocks one byte out to an SPI device and one byte in from it, at the same time. It is all the hardware an SD card in SPI mode needs: software does the card's commands, answers and data blocks a byte at a time. It is not tied to SD cards: any SPI mode 0 device can be driven with it.
 
