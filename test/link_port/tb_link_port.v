@@ -15,8 +15,12 @@
 // Picking: nothing is driven and nothing moves until PI# has been steady
 // 2^DET clocks after reset; a glitch shorter than that changes nothing; a
 // change of pick strobes chg once and the FIFOs are emptied.
+//
+// A build with PI = 0 is ft232h_if.v alone from the clock reset ends, with
+// no wait, whatever PI# does: no pick, no chg.
 `timescale 1ns/1ps
 module tb_link_port;
+    parameter PI   = 1;                // 0: only the FT232H's part, from reset (the last section of the header)
     parameter DET  = 6;
     parameter LEAD = 4;
     localparam DT = (1 << DET);
@@ -42,7 +46,7 @@ module tb_link_port;
     // ---------------------------------------------------------------- the link
     wire       fe_rx_valid, fe_rx_room, fe_tx_valid, fe_tx_pop, fe_tx_empty, pi, ready, chg;
     wire [7:0] fe_rx_byte, fe_tx_byte;
-    link_port #(.PI(1), .DET(DET), .LEAD(LEAD)) dut (
+    link_port #(.PI(PI), .DET(DET), .LEAD(LEAD)) dut (
         .clk(clk), .rst(rst), .en(1'b1),
         .rx_valid(fe_rx_valid), .rx_byte(fe_rx_byte), .rx_room(fe_rx_room),
         .tx_valid(fe_tx_valid), .tx_byte(fe_tx_byte), .tx_pop(fe_tx_pop), .tx_empty(fe_tx_empty),
@@ -240,7 +244,21 @@ module tb_link_port;
             if (!ready || pi !== want_pi[0]) fail("the pick", {ready, pi}, {1'b1, want_pi[0]});
         end
     endtask
-    initial begin
+    initial if (PI == 0) begin
+        repeat (5) @(negedge clk);
+        pimode = 1'b0;  pi_n = 1'b1;  run = 1'b1;
+        rst = 1'b0;  ftcmp = 1'b1;
+        if (!ready) fail("not ready at once without the Pi's part", ready, 1);
+        repeat (`ifdef SHORT 20000 `else 100000 `endif) @(negedge clk);
+        pi_n = 1'b0;                                                // PI# is not looked at
+        repeat (`ifdef SHORT 20000 `else 100000 `endif) @(negedge clk);
+        if (pi || n_chg != 0 || !ready) fail("a pick without the Pi's part", {pi, ready}, 1);
+        $display("PI=0: %0d clocks as an FT232H compared, from reset", n_ftchk);
+        if (n_ftchk < 30000) begin errors = errors + 1; $display("ERROR: a case never came up"); end
+        if (errors == 0) $display("TEST PASSED");
+        else             $display("TEST FAILED: %0d errors", errors);
+        $finish;
+    end else begin
         repeat (5) @(negedge clk);
         // ---- an FT232H: nothing until PI# has been steady, then as ft232h_if.v alone
         pimode = 1'b0;  pi_n = 1'b1;  run = 1'b1;

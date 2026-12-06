@@ -14,8 +14,9 @@
 // inputs (the Pi's DIR and REQ), RD#, WR# and SIWU# outputs (its ACK, HAVE
 // and ROOM), D7-D0 both ways.
 //
-//   PI    0: no Pi's front end is built: an FT232H only, as ft232h_if.v
-//         alone (pi_n is not used)
+//   PI    0: no Pi's front end is built, and nothing is picked: an FT232H
+//         from reset, as ft232h_if.v alone, clock for clock (pi_n is not
+//         used, ready is always high, chg never)
 //   DET   log2 of the clocks PI# must be steady. 18 is 2.6 ms at 100 MHz
 //   LEAD  pi_port.v's lead time, in clocks
 module link_port #(
@@ -37,7 +38,7 @@ module link_port #(
 
     output wire        pi,             // the Pi's front end is picked
     output wire        ready,          // a front end is picked
-    output reg         chg,            // 1 clock: the pick changed: empty the FIFOs
+    output wire        chg,            // 1 clock: the pick changed: empty the FIFOs
 
     // The socket's pins, by their FT232H names (the Pi's in brackets)
     input  wire        ft_rxf_n,       // (DIR)
@@ -51,23 +52,29 @@ module link_port #(
     input  wire        pi_n            // PI#: low with a Pi in the socket (asynchronous; pull it up)
 );
     // ---------------------------------------------------------------- which is there
-    (* ASYNC_REG = "TRUE" *) reg [1:0] pin_s;
-    reg           pi_q, rdy;
-    reg [DET-1:0] pt;
-    wire          seen = (PI != 0) && pin_s[1];             // a Pi's level, now
-    always @(posedge clk) begin
-        pin_s <= {pin_s[0], !pi_n};
-        chg   <= 1'b0;
-        if (rst) begin
-            pi_q <= 1'b0;  rdy <= 1'b0;  pt <= {DET{1'b0}};
-        end else if (rdy && seen == pi_q) pt <= {DET{1'b0}};
-        else if (!rdy && seen != pi_q) begin
-            pi_q <= seen;  pt <= {DET{1'b0}};               // (before the first pick: the level being timed)
-        end else if (&pt) begin
-            chg  <= rdy;                                    // (the first pick empties nothing: reset did)
-            pi_q <= seen;  rdy <= 1'b1;  pt <= {DET{1'b0}};
-        end else pt <= pt + 1'b1;
-    end
+    wire          pi_q, rdy;
+    generate if (PI != 0) begin : det
+        (* ASYNC_REG = "TRUE" *) reg [1:0] pin_s;
+        reg           pi_r, rdy_r, chg_r;
+        reg [DET-1:0] pt;
+        wire          seen = pin_s[1];                      // a Pi's level, now
+        always @(posedge clk) begin
+            pin_s <= {pin_s[0], !pi_n};
+            chg_r <= 1'b0;
+            if (rst) begin
+                pi_r <= 1'b0;  rdy_r <= 1'b0;  pt <= {DET{1'b0}};
+            end else if (rdy_r && seen == pi_r) pt <= {DET{1'b0}};
+            else if (!rdy_r && seen != pi_r) begin
+                pi_r <= seen;  pt <= {DET{1'b0}};           // (before the first pick: the level being timed)
+            end else if (&pt) begin
+                chg_r <= rdy_r;                             // (the first pick empties nothing: reset did)
+                pi_r  <= seen;  rdy_r <= 1'b1;  pt <= {DET{1'b0}};
+            end else pt <= pt + 1'b1;
+        end
+        assign pi_q = pi_r;  assign rdy = rdy_r;  assign chg = chg_r;
+    end else begin : nodet
+        assign pi_q = 1'b0;  assign rdy = 1'b1;  assign chg = 1'b0;
+    end endgenerate
     assign pi    = rdy && pi_q;
     assign ready = rdy;
 

@@ -42,11 +42,12 @@ HAVE        1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 x x x x x x     and ROOM have shown th
 
 ## Pitfalls
 
-- **Nothing works for 2^`DET` clocks after reset** (2.6 ms at 100 MHz): the core is finding out what is in the socket. `ready` says when it has.
+- **Nothing works for 2^`DET` clocks after reset** (2.6 ms at 100 MHz): the core is finding out what is in the socket. `ready` says when it has. With `PI` 0 there is no wait: it is `ft232h_if` from reset.
 - **Empty the FIFOs on `chg`.** A change of module leaves bytes from the old one otherwise.
 - **Pull PI# up.** With nothing driving it the FT232H is picked, which is right for an FT232H and for an empty socket.
 - **`LEAD` is in clocks.** 4 is 40 ns at 100 MHz. At another clock keep about 40 ns: the Pi reads all its pins in one look, and the data must be there before ACK.
 - **The pin directions don't change** between the modes: 8 and 9 are always inputs, 10 to 12 always outputs.
 - **`en` is the FT232H's only.** A Pi's bytes move whenever there is room and a byte; gate the FIFO side if you need the link shut.
 - **One clock: 100 MHz**, because the FT232H's strobes are counted in its clocks.
-- **Without the Pi's part** build with `PI` 0, or keep `ft232h_if`, which is unchanged.
+- **Without the Pi's part** build with `PI` 0, or keep `ft232h_if`, which is unchanged. The two are the same, clock for clock.
+- **Don't pull RD#, WR# or SIWU# down** in your constraints: before a pick they are driven high, an idle FT232H's levels.

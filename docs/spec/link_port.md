@@ -1,6 +1,6 @@
 # Link port (link_port, pi_port)
 
-Status: **draft**, revision 1, Jon's design decisions in (L1), not yet reviewed by the machines or tried on a board. `rtl/link_port.v` and `rtl/pi_port.v` implement it and pass their test. The Pi's handshake and the detection are retro-spectrum's (`fpga/rtl/link/pi_port.v`, `serial_link.v` and its spec `docs/spec/pi-link.md`, approved 30 November 2026, branch `ks3-pi-link` 4c9fb39), which has run on a KS3 over WiFi.
+Status: **draft**, revision 1, Jon's design decisions in (L1), reviewed and built in Vivado by retro-z80 (L6), not yet tried on a board. `rtl/link_port.v` and `rtl/pi_port.v` implement it and pass their test. The Pi's handshake and the detection are retro-spectrum's (`fpga/rtl/link/pi_port.v`, `serial_link.v` and its spec `docs/spec/pi-link.md`, approved 30 November 2026, branch `ks3-pi-link` 4c9fb39), which has run on a KS3 over WiFi.
 
 The Next's accelerator socket holds either an FT232H module or a Raspberry Pi Zero, on the same pins. `link_port` is the link's front end for both: it finds out which is there from one pin, PI#, and puts the FT232H's interface ([ft232h_if](ft232h_if.md)) or the Pi's (`pi_port`) between the pins and the link's FIFOs ([serial_link](serial_link.md)). It takes `ft232h_if`'s place in a machine. Everything above the byte pipe (escapes, control commands, frames) is unchanged, and so is the PC's side but for where it connects: a relay on the Pi carries the same bytes over the network.
 
@@ -54,7 +54,7 @@ The Pi's front end alone: `clk`, `rst`; `dir_a`, `req_a`, `d_i`, `d_o`, `d_oe`, 
 
 | Name | Default | Meaning |
 |------|---------|---------|
-| `PI` | 1 | 0: no Pi's part is built. The FT232H is picked 2^`DET` clocks after reset whatever `pi_n` is |
+| `PI` | 1 | 0: no Pi's part and no picking are built. The core is `ft232h_if` alone, clock for clock from reset: `ready` is always 1, `pi` 0, `chg` never, and `pi_n` is not used |
 | `DET` | 18 | Log2 of the clocks PI# must be steady: 2.6 ms at 100 MHz |
 | `LEAD` | 4 | Clocks the Pi's data is on the pins before ACK rises, and HAVE and ROOM are steady before ACK falls: 40 ns at 100 MHz (`pi_port`'s parameter) |
 
@@ -66,7 +66,9 @@ PI# goes through two flip-flops. After reset no front end is picked: D7–D0 are
 
 After that, PI# must read the other way for 2^`DET` clocks without a break to change the pick. When it does, `chg` is high for one clock, both front ends are in reset for that clock, and the machine empties both FIFOs with it, as a power-on would. The first pick after a reset does not strobe `chg`.
 
-The front end not picked is held in reset. The pins are the picked one's; in the Pi's mode RD#, WR# and SIWU# carry ACK, HAVE and ROOM.
+The front end not picked is held in reset. The pins are the picked one's; in the Pi's mode RD#, WR# and SIWU# carry ACK, HAVE and ROOM. Before a pick the pins are driven at an idle FT232H's levels by the FT232H's part held in reset, so a machine's constraints must not pull RD#, WR# or SIWU# another way.
+
+A Pi whose relay is already running sees ACK high for those 2^`DET` clocks after an FPGA reset. The relay looks at ACK before anything else and waits for it to fall, so it starts no byte then.
 
 ### 4.2 The FT232H
 
@@ -106,7 +108,7 @@ Four phases, the Pi leading, one byte each. DIR and REQ are synchronised (two fl
 
 | Test | What it checks |
 |------|----------------|
-| `test/link_port` | With `serial_link` behind. **The Pi:** a model of the Pi runs the handshake with random waits at every step (none, up to 90 ns, up to 0.9 µs), both ways, against FIFOs that fill and run empty, taking its leave from HAVE and ROOM as it reads them with ACK low: 120,000 bytes. Every byte through once and in order each way; never both ends on the bus; the byte on the pins `LEAD` clocks before ACK rises and gone as it falls; HAVE and ROOM never falling within `LEAD` clocks of ACK's fall, and never saying yes falsely then; the Pi never left waiting. Then a Pi that asks without leave, which is made to wait and loses nothing. **The FT232H:** 200,000 clocks beside a bare `ft232h_if` on the same random pins: the same pins and bytes every clock. **Picking:** nothing driven or moved before the first pick; a glitch on PI# shorter than the time changes nothing, before the first pick and after; a change strobes `chg` once and the FIFOs are empty. Two builds: `LEAD` 4 with `DET` 6, and `LEAD` 1 with `DET` 9. Twelve deliberate faults are each caught |
+| `test/link_port` | With `serial_link` behind. **The Pi:** a model of the Pi runs the handshake with random waits at every step (none, up to 90 ns, up to 0.9 µs), both ways, against FIFOs that fill and run empty, taking its leave from HAVE and ROOM as it reads them with ACK low: 120,000 bytes. Every byte through once and in order each way; never both ends on the bus; the byte on the pins `LEAD` clocks before ACK rises and gone as it falls; HAVE and ROOM never falling within `LEAD` clocks of ACK's fall, and never saying yes falsely then; the Pi never left waiting. Then a Pi that asks without leave, which is made to wait and loses nothing. **The FT232H:** 200,000 clocks beside a bare `ft232h_if` on the same random pins: the same pins and bytes every clock. **Picking:** nothing driven or moved before the first pick; a glitch on PI# shorter than the time changes nothing, before the first pick and after; a change strobes `chg` once and the FIFOs are empty. Two builds: `LEAD` 4 with `DET` 6, and `LEAD` 1 with `DET` 9. **`PI` 0:** a third build, beside a bare `ft232h_if` from the clock reset ends, 200,000 clocks, with PI# high and low. Twelve deliberate faults are each caught |
 | `test/serial` | `ft232h_if` and `serial_link` as before, unchanged |
 | The machines | retro-z80 on the KS2 (an FT232H) and the KS3 (the Pi, over WiFi, with its bridge's TCP link); Vivado gates on both |
 
@@ -116,6 +118,7 @@ Four phases, the Pi leading, one byte each. DIR and REQ are synchronised (two fl
 |---|-------|
 | L1 | Jon's decisions (6 December 2026): retro-spectrum's Pi port moves into retro-hw; one new core holds both front ends, the detection and the pin switch; the lead times keep about 40 ns at 100 MHz, as a parameter in clocks (retro-spectrum's is one clock of 28 MHz, 35 ns); after reset neither front end works until PI# has been steady, where retro-spectrum starts as an FT232H |
 | L2 | Not yet on a board. retro-spectrum's own unit has run on a KS3 over WiFi; this one differs from it in the clock, the lead times and the start-up |
-| L3 | Size, Yosys for 7-series, flattened: 78 logic cells and 97 flip-flops; with `PI` 0, 28 and 57; `ft232h_if` alone is 21 and 37 |
+| L3 | Size: L6 for Vivado. With `PI` 0 it is `ft232h_if`'s own: 21 logic cells and 37 flip-flops in Yosys |
 | L4 | The Pi's relay and the bridge's TCP link are retro-spectrum's and each machine's, not retro-hw's |
-| L5 | With `PI` 0 the link still waits 2^`DET` clocks after reset before the FT232H works. A machine that minds keeps `ft232h_if` |
+| L5 | Closed: with `PI` 0 nothing waits. The core is `ft232h_if` from reset, so a machine's simulations start as before (retro-z80's request) |
+| L6 | retro-z80's review (6 December 2026): the handshake is retro-spectrum's state for state, and with `LEAD` 1 its timing exactly; 40 ns suits the relay, which reads the data only after it sees ACK. Vivado, out of context at 100 MHz, at 66d1753: 82 LUTs and 96 flip-flops with the Pi's part, +5.7 ns on the KS2's part and +6.4 ns on the KS3's |
