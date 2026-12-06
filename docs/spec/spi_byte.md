@@ -1,6 +1,6 @@
 # SPI byte master (spi_byte)
 
-Status: **draft**, revision 1, Jon's design decisions in (B1), not yet reviewed by the machines. `rtl/spi_byte.v` implements it and passes its test. From retro68k's `fpga/rtl/sdspi.v` (main af5f366): the same shifter, clock for clock, without the registers and the select lines.
+Status: **draft**, revision 1, Jon's design decisions in (B1), reviewed and built in Vivado by both machines, and a real SD card read with it on the KS3 (B5). `rtl/spi_byte.v` implements it and passes its test. From retro68k's `fpga/rtl/sdspi.v` (main af5f366): the same shifter, clock for clock, without the registers and the select lines.
 
 `spi_byte` clocks one byte out to an SPI device and one byte in from it, at the same time. It is all the hardware an SD card in SPI mode needs: software does the card's commands, answers and data blocks a byte at a time. It is not tied to SD cards: any SPI mode 0 device can be driven with it.
 
@@ -88,4 +88,5 @@ With `en` low a `go` does nothing. `en` going low while a byte is under way drop
 | B1 | Jon's decisions (6 December 2026): a byte master as retro68k has, with no read-ahead or block mode in this revision; a plain SPI master, not SD-specific, with the selects and enable in the wrapper; mode 0 and most significant bit first only |
 | B2 | Speed is the CPU's: a 68000 polling `busy` moves 0.3 to 0.5 MB/s. A read-ahead (a read of the data register starts the next byte) or a block mover would be a later revision |
 | B3 | Size in Vivado on the KS2's part, out of context: 29 LUTs and 40 flip-flops, +4.8 ns at 100 MHz. retro68k's whole unit, with its registers, is 117 LUTs |
+| B5 | retro68k's wrapper around the core matches its own unit clock for clock: 0 differences over 400,000 clocks with random bus traffic. On the KS3 it started a real card at 400 kHz and read block 0 at 25 MHz (`div` 2), so the 20 ns of 4.2 is enough on that board with that card. The KS3's internal slot is on the machine's second select line. Vivado on retro68k's part: 29 LUTs, 40 flip-flops, +5.5 ns; its full build is within a few LUTs of before |
 | B4 | From retro-z80's review: the MISO timing in 4.1 and 4.2 was a clock too generous as first written; corrected. retro-z80's wrapper adds a read-ahead of its own (a read of its data register starts a 0xFF byte), which the ports allow as they are: `go` from the write or the read, `tx` 0xFF for the read |
