@@ -8,9 +8,10 @@
 // edge); MISO is taken at each rising edge. Half an SCLK period is "div"
 // clocks, 2 at the least.
 //
-// MISO goes through one input register and is taken the clock after SCLK
-// rises: the device changed it after the falling edge half a period
-// before, so it is steady there even at the fastest setting.
+// MISO is sampled, through one input register, at the clock edge that
+// drives SCLK high (and shifted in the clock after): the device changed it
+// after the falling edge half a period before, so it is steady there even
+// at the fastest setting.
 module spi_byte (
     input  wire       clk,
     input  wire       rst,
@@ -29,7 +30,7 @@ module spi_byte (
     reg  [7:0] txr, sh;
     reg  [2:0] bitn;
     reg  [7:0] hc;                 // counts the half period
-    reg        samp;               // take MISO this clock (SCLK rose in the last)
+    reg        samp;               // shift miso_q in this clock (SCLK rose in the last)
     reg        miso_q;
     always @(posedge clk) miso_q <= miso;
     wire [7:0] half  = (div < 8'd2) ? 8'd2 : div;
@@ -50,7 +51,7 @@ module spi_byte (
                 if (hc == half) begin
                     hc <= 8'd1;
                     if (!sclk) begin
-                        sclk <= 1'b1;              // rising: the device's bit is taken next clock
+                        sclk <= 1'b1;              // rising: the device's bit, sampled at this edge, is shifted in next clock
                         samp <= 1'b1;
                     end else begin
                         sclk <= 1'b0;              // falling: the next bit out, or the end

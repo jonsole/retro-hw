@@ -49,14 +49,14 @@ With `en` high and `busy` low, a `go` starts a byte. With h = max(`div`, 2):
 - In the clock after `go`, `busy` is high and MOSI carries `tx`'s bit 7.
 - SCLK rises h clocks after that, falls h clocks later, and so on: 8 pulses, each high for h clocks and low for h clocks between them.
 - At each falling edge but the last, MOSI changes to the next bit down.
-- MISO is taken through one register, in the clock after each rising edge, into the byte received, most significant bit first.
+- MISO is sampled through one input register at the clock edge that drives each rising edge of SCLK, and shifted into the byte received in the clock after, most significant bit first.
 - At the eighth falling edge `busy` falls and `rx` becomes the byte received. A byte takes 16 × h clocks from the clock after `go`.
 
 MOSI keeps the last bit sent until the next byte starts.
 
 ### 4.2 Timing at the device
 
-The device sees its data change at least h − 1 clocks before each rising edge and held until the falling edge after it. It should change MISO after a falling edge; the core reads it one clock after the next rising edge, so MISO has a half period plus a clock, less the pin delays, to settle. At 100 MHz with `div` 2 that is 25 MHz with 30 ns for the device's output and the board's delays.
+The device sees its data change h clocks before each rising edge (with the falling edge before it; the first bit h clocks before the first rising edge) and held until the falling edge after. It should change MISO after a falling edge. The core samples MISO at the clock edge that drives SCLK high, so MISO has half a period, h clocks, to settle, less the device's output delay and the pin and board delays out and back. At 100 MHz with `div` 2 that is 25 MHz with 20 ns in all: enough for an SD card at default speed (14 ns at most from the card), with the board's delays out of what is left. Whether a machine's board meets it at 25 MHz is that machine's to show.
 
 ### 4.3 `en`
 
@@ -77,7 +77,7 @@ With `en` low a `go` does nothing. `en` going low while a byte is under way drop
 
 | Test | What it checks |
 |------|----------------|
-| `test/spi_byte` | The core against a mode 0 device model that puts each bit on MISO a random time after the falling edge: 4,000 random bytes each way at dividers from below the least to 255. Both bytes whole; 8 pulses a byte; each high and low time and the start to the first rising edge are h clocks; MOSI steady from before a rising edge to the falling edge after; SCLK low at rest; `rx` changing only as a byte ends; a `go` while busy or without `en` does nothing; `en` low drops a byte and the next is whole. Six deliberate faults are each caught |
+| `test/spi_byte` | The core against a mode 0 device model that puts each bit on MISO a random time after the falling edge: 4,000 random bytes each way at dividers from below the least to 255. Both bytes whole; 8 pulses a byte; each high and low time and the start to the first rising edge are h clocks; MOSI steady from before a rising edge to the falling edge after; SCLK low at rest; `rx` changing only as a byte ends; a `go` while busy or without `en` does nothing; `en` low drops a byte and the next is whole. Six deliberate faults are each caught. The device model changes MISO within half a period of the falling edge, which is the whole of what 4.2 allows |
 | The machines | retro68k's SD card tests with its wrapper around this core, clock for clock as its own unit |
 | `drivers.sh`, lint | As for the other cores |
 
@@ -87,4 +87,5 @@ With `en` low a `go` does nothing. `en` going low while a byte is under way drop
 |---|-------|
 | B1 | Jon's decisions (6 December 2026): a byte master as retro68k has, with no read-ahead or block mode in this revision; a plain SPI master, not SD-specific, with the selects and enable in the wrapper; mode 0 and most significant bit first only |
 | B2 | Speed is the CPU's: a 68000 polling `busy` moves 0.3 to 0.5 MB/s. A read-ahead (a read of the data register starts the next byte) or a block mover would be a later revision |
-| B3 | Size, Yosys for 7-series: 22 logic cells and 40 flip-flops. retro68k's whole unit, with its registers, is 117 LUTs in Vivado |
+| B3 | Size in Vivado on the KS2's part, out of context: 29 LUTs and 40 flip-flops, +4.8 ns at 100 MHz. retro68k's whole unit, with its registers, is 117 LUTs |
+| B4 | From retro-z80's review: the MISO timing in 4.1 and 4.2 was a clock too generous as first written; corrected. retro-z80's wrapper adds a read-ahead of its own (a read of its data register starts a 0xFF byte), which the ports allow as they are: `go` from the write or the read, `tx` 0xFF for the read |
