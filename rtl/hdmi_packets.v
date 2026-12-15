@@ -97,6 +97,7 @@ module hdmi_packets #(
     reg         seen, learnt, on_f;
     wire        fall = d_prev && !d_now;
     wire [11:0] x    = fall ? 12'd0 : x_r;
+    wire [11:0] x_n  = x + 1'b1;
     wire        isl  = on_f && learnt && !d_now;        // this line's blank has an island
 
     localparam [11:0] X_PRE = 12'd4, X_GB1 = 12'd12, X_PKT = 12'd14, X_GB2 = 12'd78, X_END = 12'd80;
@@ -134,17 +135,60 @@ module hdmi_packets #(
     reg         a_aud;                         // the first packet has samples
     reg  [15:0] s_l [0:3], s_r [0:3];          // its samples
     reg  [3:0]  s_p, s_b, s_cl, s_cr;          // present; first of a block of 192; channel status bits
+    reg  [3:0]  s_pl, s_pr;                    // parity bits
     reg  [7:0]  blk;                           // the sample's place in its block of 192
-
-    function [55:0] sub_aud(input [15:0] l, input [15:0] r, input cl, input cr);
-        sub_aud = {^{r, cr}, cr, 2'b00, ^{l, cl}, cl, 2'b00, r, 8'd0, l, 8'd0};
-    endfunction
-    wire [55:0] sub_acr = {8'h00, 8'h18, 8'h00, cts[7:0], cts[15:8], 4'd0, cts[19:16], 8'h00};    // N = 6144
-
-    reg  [23:0] hdr;                           // going out, low bit first
-    reg  [55:0] sp [0:3];
-    reg  [7:0]  he, se [0:3];                  // their check bytes as they build
     wire [1:0]  x_slot = x[1:0] - 2'd1;        // x 1 to 4: which sample is fetched
+    wire        f_cl = cs_bit(blk, 1'b0), f_cr = cs_bit(blk, 1'b1);
+
+    // The packet going out is not held as bits to shift. What it is made of
+    // is kept from its start (so nothing that changes later reaches it), with
+    // c, the pixels of it sent; each pixel's bits are picked from that
+    reg  [15:0] g_l [0:3], g_r [0:3];          // the first packet's samples
+    reg  [3:0]  g_p, g_b, g_cl, g_cr, g_pl, g_pr;
+    reg  [1:0]  g_k;                           // the second packet's kind
+    reg  [19:0] g_cts;
+    reg  [5:0]  c = 6'd32;                     // (stops at 32: all sent, the bits 0 from there)
+    reg  [7:0]  he, se [0:3];                  // the check bytes as they build
+
+    wire [55:0] sub_acr = {8'h00, 8'h18, 8'h00, g_cts[7:0], g_cts[15:8], 4'd0, g_cts[19:16], 8'h00};    // N = 6144
+    localparam [55:0] SUB_AVI = {8'h00, 8'h00, AVI_4, AVI_3, AVI_2, AVI_1, AVI_0},
+                      SUB_AIF = {40'd0, AIF_1, AIF_0};
+
+    // A subpacket's two bits after i pixels, and a header's one: low bits first
+    function [1:0] pair(input [55:0] w, input [5:0] i);
+        pair = (i < 6'd28) ? {w[{i[4:0], 1'b1}], w[{i[4:0], 1'b0}]} : 2'b00;
+    endfunction
+    function bit1(input [23:0] w, input [5:0] i);
+        bit1 = (i < 6'd24) ? w[i[4:0]] : 1'b0;
+    endfunction
+
+    // The header. With samples: 0x02; those present; 0; those that begin a block
+    wire [23:0] h_k   = (g_k == 2'd1) ? 24'h000001 :
+                        (g_k == 2'd2) ? 24'h0D0282 :
+                        (g_k == 2'd3) ? 24'h0A0184 : 24'd0;
+    wire        h_d   = bit1(h_k, c) || (c == 6'd1 && g_p != 4'd0) ||
+                        (c[5:2] == 4'd2 && g_p[c[1:0]]) || (c[5:2] == 4'd5 && g_b[c[1:0]]);
+
+    // A sample's subpacket, from the low byte: 0, the left sample, 0, the
+    // right sample, then {parity, channel status, 0, 0} for the left and the
+    // same for the right. So the left's bits go in pixels 4 to 11, the
+    // right's in 16 to 23, and the two status pairs in 25 and 27
+    wire        g_a   = (g_p != 4'd0);
+    wire [3:0]  c_k   = {c[4], c[4] ? c[2] : c[3], c[1:0]};               // which pair of {right, left}
+    wire        c_smp = g_a && !c[5] && (c[4] ? !c[3] : (c[3] ^ c[2]));   // a pixel with sample bits
+    wire        c_sl  = g_a && (c == 6'd25), c_sr = g_a && (c == 6'd27);
+    wire [1:0]  q_acr = (g_k == 2'd1) ? pair(sub_acr, c) : 2'b00;         // in all four subpackets
+    wire [1:0]  q_inf = (g_k == 2'd2) ? pair(SUB_AVI, c) :                // in subpacket 0
+                        (g_k == 2'd3) ? pair(SUB_AIF, c) : 2'b00;
+    wire [3:0]  d_lo, d_hi;                    // the subpackets' bits this pixel
+    genvar gi;
+    generate for (gi = 0; gi < 4; gi = gi + 1) begin : sub
+        wire [31:0] w     = {g_r[gi], g_l[gi]};
+        wire [1:0]  q_aud = c_smp ? {w[{c_k, 1'b1}], w[{c_k, 1'b0}]} :
+                            c_sl  ? {g_pl[gi], g_cl[gi]} :
+                            c_sr  ? {g_pr[gi], g_cr[gi]} : 2'b00;
+        assign {d_hi[gi], d_lo[gi]} = q_aud | q_acr | ((gi == 0) ? q_inf : 2'b00);
+    end endgenerate
 
     integer n;
     always @(posedge clk_pix) begin
@@ -162,7 +206,7 @@ module hdmi_packets #(
                 seen <= 1'b1;
                 if (seen) begin hlen <= x_r;  learnt <= 1'b1; end
             end
-            x_r <= (!d_now && learnt && x == hlen - 1'b1) ? 12'd0 : x + 1'b1;
+            x_r <= (!d_now && learnt && x_n == hlen) ? 12'd0 : x_n;
             // a frame begins
             if (vs && !vs_prev) begin
                 on_f    <= on_s[1];
@@ -201,8 +245,10 @@ module hdmi_packets #(
                 s_r[x_slot]  <= f_q[31:16];
                 s_p[x_slot]  <= 1'b1;
                 s_b[x_slot]  <= (blk == 8'd0);
-                s_cl[x_slot] <= cs_bit(blk, 1'b0);
-                s_cr[x_slot] <= cs_bit(blk, 1'b1);
+                s_cl[x_slot] <= f_cl;
+                s_cr[x_slot] <= f_cr;
+                s_pl[x_slot] <= ^{f_q[15:0], f_cl};
+                s_pr[x_slot] <= ^{f_q[31:16], f_cr};
                 blk  <= (blk == 8'd191) ? 8'd0 : blk + 1'b1;
                 rp   <= rp + 1'b1;
                 fcnt <= fcnt + {3'd0, push} - 4'd1;
@@ -211,49 +257,38 @@ module hdmi_packets #(
             // the packets go out: the header a bit a clock, each subpacket two
             if (isl && x == X_PKT - 1'b1) begin
                 // the first packet
-                he <= 8'd0;
+                c    <= 6'd0;
+                he   <= 8'd0;
+                g_k  <= 2'd0;
+                g_p  <= s_p;   g_b  <= s_b & s_p;
+                g_cl <= s_cl & s_p;  g_cr <= s_cr & s_p;  g_pl <= s_pl & s_p;  g_pr <= s_pr & s_p;
                 for (n = 0; n < 4; n = n + 1) begin
-                    se[n] <= 8'd0;
-                    sp[n] <= s_p[n] ? sub_aud(s_l[n], s_r[n], s_cl[n], s_cr[n]) : 56'd0;
+                    se[n]  <= 8'd0;
+                    g_l[n] <= s_p[n] ? s_l[n] : 16'd0;       // (an absent sample's subpacket is 0)
+                    g_r[n] <= s_p[n] ? s_r[n] : 16'd0;
                 end
-                hdr <= (s_p != 4'd0) ? {s_b & s_p, 4'd0, 4'd0, s_p, 8'h02} : 24'd0;
             end else if (x_pkt && pk_x == 12'd31) begin
                 // the second
-                he <= 8'd0;
-                for (n = 0; n < 4; n = n + 1) begin
-                    se[n] <= 8'd0;
-                    sp[n] <= (b_kind == 2'd1) ? sub_acr : 56'd0;
-                end
-                case (b_kind)
-                    2'd1: hdr <= 24'h000001;
-                    2'd2: begin
-                        hdr   <= 24'h0D0282;
-                        sp[0] <= {8'h00, 8'h00, AVI_4, AVI_3, AVI_2, AVI_1, AVI_0};
-                    end
-                    2'd3: begin
-                        hdr   <= 24'h0A0184;
-                        sp[0] <= {40'd0, AIF_1, AIF_0};
-                    end
-                    default: hdr <= 24'd0;
-                endcase
+                c     <= 6'd0;
+                he    <= 8'd0;
+                g_k   <= b_kind;
+                g_p   <= 4'd0;  g_b <= 4'd0;
+                g_cts <= cts;
+                for (n = 0; n < 4; n = n + 1) se[n] <= 8'd0;
             end else if (x_pkt) begin
-                hdr <= hdr >> 1;
-                he  <= (pp < 5'd24) ? ecc1(he, hdr[0]) : he >> 1;
-                for (n = 0; n < 4; n = n + 1) begin
-                    sp[n] <= sp[n] >> 2;
-                    se[n] <= (pp < 5'd28) ? ecc1(ecc1(se[n], sp[n][0]), sp[n][1]) : se[n] >> 2;
-                end
+                if (!c[5]) c <= c + 1'b1;
+                he <= (pp < 5'd24) ? ecc1(he, h_d) : he >> 1;
+                for (n = 0; n < 4; n = n + 1)
+                    se[n] <= (pp < 5'd28) ? ecc1(ecc1(se[n], d_lo[n]), d_hi[n]) : se[n] >> 2;
             end
         end
     end
 
     // This pixel's bits
-    wire        h_b  = (pp < 5'd24) ? hdr[0] : he[0];
+    wire        h_b  = (pp < 5'd24) ? h_d : he[0];
     wire        body = (pp < 5'd28);
-    wire [3:0]  b_lo = {body ? sp[3][0] : se[3][0], body ? sp[2][0] : se[2][0],
-                        body ? sp[1][0] : se[1][0], body ? sp[0][0] : se[0][0]};
-    wire [3:0]  b_hi = {body ? sp[3][1] : se[3][1], body ? sp[2][1] : se[2][1],
-                        body ? sp[1][1] : se[1][1], body ? sp[0][1] : se[0][1]};
+    wire [3:0]  b_lo = body ? d_lo : {se[3][0], se[2][0], se[1][0], se[0][0]};
+    wire [3:0]  b_hi = body ? d_hi : {se[3][1], se[2][1], se[1][1], se[0][1]};
 
     // ================================================================ out
     always @(posedge clk_pix) begin
