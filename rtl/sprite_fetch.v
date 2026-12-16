@@ -415,7 +415,7 @@ module sprite_fetch #(
         end else begin : off
             assign fifo_rd[16*g +: 16] = 16'd0;
         end
-        assign dma_wr[g] = !rst && mem_rvalid && q_s[q_h] == g && q_e[q_h] == epoch[g] && !flushing[g] && !restart[g];
+        assign dma_wr[g] = g < NS && !rst && mem_rvalid && q_s[q_h] == g && q_e[q_h] == epoch[g] && !flushing[g] && !restart[g];
         assign man_wr[g] = (MANUAL != 0) && g < NS && !rst && m_go && m_s == g
                            && !active[g] && !flushing[g] && cnt[g] < 6'd32;
         always @(posedge clk) wpg[g] <= wp[g] ^ (wp[g] >> 1);
@@ -503,11 +503,11 @@ module sprite_fetch #(
         fa_s1 <= flush_ack_t;
         fa_s2 <= fa_s1;
         for (i = 0; i < 8; i = i + 1) begin
-            rp_s1[i] <= rp[6*i +: 6];
+            rp_s1[i] <= (i < NS) ? rp[6*i +: 6] : 6'd0;
             rp_s2[i] <= rp_s1[i];
             rp_s3[i] <= rp_s2[i];
         end
-        dl[d3_rr] <= d3_dl;
+        if ({29'd0, d3_rr} < NS) dl[d3_rr] <= d3_dl;
         pk     <= pick;
         pk_v   <= pick_v;
 
@@ -536,7 +536,7 @@ module sprite_fetch #(
             for (i = 0; i < 8; i = i + 1)
                 if (dma_wr[i] || man_wr[i]) wp[i] <= wp[i] + 1'b1;
             for (i = 0; i < 8; i = i + 1)
-                infl[i] <= infl[i] + ((issue && pk == i) ? 4'd1 : 4'd0)
+                infl[i] <= (i >= NS) ? 4'd0 : infl[i] + ((issue && pk == i) ? 4'd1 : 4'd0)
                                    - ((mem_rvalid && q_s[q_h] == i) ? 4'd1 : 4'd0);
 
             // ---- ask for the next word

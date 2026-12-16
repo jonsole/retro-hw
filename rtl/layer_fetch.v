@@ -481,8 +481,8 @@ module layer_fetch #(
             eaddr[m]   <= rowbase[m] + {{(PW-8){1'b0}}, ecol[m], 1'b0};
             for (c = 0; c < 2; c = c + 1) begin
                 tr = ent[2*m + c][14] ? ~t_trow[m] : t_trow[m];                        // YFLIP
-                pn[2*m + c] <= t_pat[m] + ({{(PW-9){1'b0}}, ent[2*m + c][8:0]} << (3'd3 + {1'b0, e_lb[m]}))
-                                        + ({{(PW-3){1'b0}}, tr} << e_lb[m]);
+                // (the row sits below the pattern number: one shift and one add)
+                pn[2*m + c] <= t_pat[m] + ({{(PW-12){1'b0}}, ent[2*m + c][8:0], tr} << e_lb[m]);
             end
         end
     end
