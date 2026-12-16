@@ -173,11 +173,17 @@ module fm_synth #(
     wire [6:0]   e_ca;                     // (... and a constant)
     reg          erun;                     // the envelopes are being worked: the steps wait
     // Configured, the settings are 0, but for the parts that are on: every envelope and generator
-    // (0x300 to 0x303), and every channel and the amp (0x304, bits 8 to 0)
-    function [7:0] on0(input integer a, input integer hi);
-        on0 = (a >= 768 && a < 772) ? 8'hFF : (a == 772) ? ((hi != 0) ? 8'h01 : 8'hFF) : 8'h00;
-    endfunction
-    initial for (k = 0; k < 1024; k = k + 1) begin s_lo[k] = on0(k, 0); s_hi[k] = on0(k, 1); end
+    // (0x300 to 0x303), and every channel and the amp (0x304, bits 8 to 0). A block RAM is 0
+    // where nothing is said, and a register too: the loops that say it, here and below, are for
+    // simulation alone (Yosys takes minutes to read the long ones).
+    initial begin : set_on
+        integer i;
+`ifndef SYNTHESIS
+        for (i = 0; i < 1024; i = i + 1) begin s_lo[i] = 8'h00;  s_hi[i] = 8'h00; end
+`endif
+        for (i = 768; i < 772; i = i + 1) begin s_lo[i] = 8'hFF;  s_hi[i] = 8'hFF; end
+        s_lo[772] = 8'hFF;  s_hi[772] = 8'h01;
+    end
     always @(posedge clk) begin
         if (set_we && set_be[0]) s_lo[set_a] <= set_d[7:0];
         if (set_we && set_be[1]) s_hi[set_a] <= set_d[15:8];
@@ -187,7 +193,13 @@ module fm_synth #(
     generate if (RDBACK != 0) begin : rdback
         reg [7:0] c_lo [0:1023], c_hi [0:1023];
         integer j;
-        initial for (j = 0; j < 1024; j = j + 1) begin c_lo[j] = on0(j, 0); c_hi[j] = on0(j, 1); end
+        initial begin
+`ifndef SYNTHESIS
+            for (j = 0; j < 1024; j = j + 1) begin c_lo[j] = 8'h00;  c_hi[j] = 8'h00; end
+`endif
+            for (j = 768; j < 772; j = j + 1) begin c_lo[j] = 8'hFF;  c_hi[j] = 8'hFF; end
+            c_lo[772] = 8'hFF;  c_hi[772] = 8'h01;
+        end
         always @(posedge clk) begin
             if (set_we && set_be[0]) c_lo[set_a] <= set_d[7:0];
             if (set_we && set_be[1]) c_hi[set_a] <= set_d[15:8];
@@ -230,7 +242,9 @@ module fm_synth #(
         reg [15:0] wt [0:256*NT-1];
         reg [15:0] q;
         integer j;
+`ifndef SYNTHESIS
         initial for (j = 0; j < 256 * NT; j = j + 1) wt[j] = 16'd0;
+`endif
         always @(posedge clk) begin
             if (wt_we) wt[wt_a % (256 * NT)] <= wt_d;
             q <= wt[wt_ra % (256 * NT)];
@@ -243,9 +257,12 @@ module fm_synth #(
     // Where each generator's noise starts
     reg  [22:0] seed [0:31];
     reg  [63:0] sd;
-    initial for (k = 0; k < 32; k = k + 1) begin
-        sd = ({32'd0, k} + 64'd1) * 64'h9E3779B1 >> 9;
-        seed[k] = (sd[22:0] == 23'd0) ? 23'd1 : sd[22:0];
+    initial begin : seeds
+        integer i;
+        for (i = 0; i < 32; i = i + 1) begin
+            sd = ({32'd0, i} + 64'd1) * 64'h9E3779B1 >> 9;
+            seed[i] = (sd[22:0] == 23'd0) ? 23'd1 : sd[22:0];
+        end
     end
 
     // ================================================================ what is kept
@@ -258,13 +275,17 @@ module fm_synth #(
     reg  [9:0]   st_ra, st_wa;
     reg          st_we;
     reg  [39:0]  st_wd;
+`ifndef SYNTHESIS
     initial for (k = 0; k < 1024; k = k + 1) st[k] = 40'd0;
+`endif
     always @(posedge clk) begin
         if (st_we) st[st_wa] <= st_wd;
         st_q <= st[st_ra];
     end
     reg  [39:0]  rf [0:31];                // the registers
+`ifndef SYNTHESIS
     initial for (k = 0; k < 32; k = k + 1) rf[k] = 40'd0;
+`endif
 
     reg  [4:0]   ix;                       // the part
     reg  [15:0]  cnt;
@@ -279,7 +300,9 @@ module fm_synth #(
     reg          c_filt, c_drv;
     reg  [3:0]   hch;                      // whose distortion: a channel's, or the amp's left (8) or right
     reg  [4:0]   rp [0:15];                // where each one's distortion is in its rings
+`ifndef SYNTHESIS
     initial for (k = 0; k < 16; k = k + 1) rp[k] = 5'd0;
+`endif
     // the amp
     reg          side, bqk;                // right; the second biquad
     reg  [DLEN-1:0] fbdly, dpos;
@@ -446,7 +469,9 @@ module fm_synth #(
     wire [10:0]  hs_ab = {hch, u_hk, rp_bk};
     wire [10:0]  hs_pa = hs_we ? hs_wa : hs_aa;
     wire [10:0]  hwa0  = {hch, u_hk, u_hm ? {1'b0, rp_q[3:0]} : rp_q};
+`ifndef SYNTHESIS
     initial for (k = 0; k < 2048; k = k + 1) hs[k] = 22'd0;
+`endif
     wire signed [22:0] h_pre = {hs_qa[21], hs_qa} + {hs_qb[21], hs_qb};
 
     // The shapes, of xd
@@ -782,7 +807,9 @@ module fm_synth #(
         reg [17:0] dl [0:(2 << DLEN) - 1];     // {side, place}
         reg [17:0] q;
         integer j;
+`ifndef SYNTHESIS
         initial for (j = 0; j < (2 << DLEN); j = j + 1) dl[j] = 18'd0;
+`endif
         always @(posedge clk) begin
             if (a3_m2 == 4'd11 && a3_ok) dl[{side, dpos}] <= r[17:0];
             q <= dl[{side, dpos - fbdly}];
@@ -845,11 +872,11 @@ module fm_synth #(
     wire unused = &{1'b0, es, u, sw_n[15:4], p_th[8:0], s_fu, f_q[25], f_r2[27], ax, rfb[39:35], cq[24:18], sv, mxy, tri_u[15], a3_k, 1'b0};
 endmodule
 
-// A ROM in block RAM: the word at a, a clock later
+// A ROM in block RAM: the word at a, a clock later (as it stands, the steps)
 module fm_synth_rom #(
-    parameter W    = 16,
+    parameter W    = 160,
     parameter AW   = 9,
-    parameter FILE = ""
+    parameter FILE = "fm_synth_ucode.hex"
 ) (
     input  wire          clk,
     input  wire [AW-1:0] a,
