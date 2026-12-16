@@ -54,9 +54,9 @@ CONDS = {'never': 0, 'F0': 1, 'F1': 2, 'F2': 3, 'F3': 4, 'F4': 5, 'F5': 6, 'F6':
 COND_READS = {'esA': 'es2', 'esD': 'es2', 'esR': 'es2', 'whk': 'wh', 'anywh': 'wh', 'wt': 'ga', 'fbnz': 'ga',
               'pv': 'pv', 'camp': 'pv', 'ixeq': 'ix', 'drv': 'cf', 'filt': 'cf', 'side': 'side', 'kedge': 'es2', 'esS': 'es2', 'noin': 'wh', 'eidle': 'es2', 'det0': 'det0'}
 # what a strobe sets, ready the clock after
-M_SETS = {M_EBEG: ('nptr', 'nt', 'es2'), M_EKEY: ('es2',), M_ES: ('es2',), M_GA: ('ga',), M_INW: ('wh',), M_GD: ('nptr', 'nt', 'cptr', 'pv', 'rose'),
+M_SETS = {M_EBEG: ('nptr', 'nt', 'es2'), M_EKEY: ('es2',), M_ES: ('es2',), M_GA: ('ga',), M_INW: ('wh',), M_GD: ('nptr', 'nt', 'cptr', 'pv'),
           M_IN: ('nptr', 'wh'), M_CSEND: ('cptr', 'pv'), M_C0: ('cptr', 'pv'),
-          M_LF: ('lf',), M_LFSTEP: ('lf',), M_ROSE: ('det0',), M_CF: ('cf',), M_NPTR: ('nptr',), M_RPINC: ('rp',), M_SIDE: ('side',), M_AMPD: ('cf',), M_BQ: ('cptr', 'bqk'),
+          M_LF: ('lf',), M_LFSTEP: ('lf',), M_ROSE: ('det0', 'rose'), M_CF: ('cf',), M_NPTR: ('nptr',), M_RPINC: ('rp',), M_SIDE: ('side',), M_AMPD: ('cf',), M_BQ: ('cptr', 'bqk'),
           M_CPS: ('cptr',), M_FBD: ('fbd',)}
 M2_SETS = {M2_PH: (('w', 1),), M2_PN: ('p19',), M2_ESMAX: ('es2',), M2_SETES: ('es2',), M2_XD: (('shp', 3),),
            M2_CUT: (('g', 1),), M2_DIV: (('div', 15),)}
@@ -307,7 +307,7 @@ def program(before=None):
     op(sw=(OUTS, 7), m=M_DLB, imm=0)
     op(sw=(OUTS, 8), m=M_DLB, imm=1)
     op(sw=(ONS, 4), m=M_LDMK, imm=3)    # the channels that are on, and the amp: what is sent to one that is off is lost
-    a.back = 'EWAIT'
+    a.back = 'EGO'
     a.next(m=M_DLRD)
 
     def parts(kind, words, pre):
@@ -330,6 +330,8 @@ def program(before=None):
     # ------------------------------------------------------------ an envelope
     # state: its level (LV), and EK: its state, its key, and whether the key went down this sample
     # (worked by a unit of their own in the core, as the sample starts: the steps wait for it here)
+    label('EGO', loop=True)
+    op(m=M_EBEG)
     label('EWAIT', loop=True)
     br('edone', 'EWAIT', 1)
 
@@ -548,16 +550,16 @@ def program(before=None):
     jmp('AMP')
     a.back = 'TOOUT'
     a.unit('AMP')
-    op(sw=(OUTS, 2), **fx(0, 1), xf=X_FXZ, xd=6)                        # F6: no first biquad
-    op(sw=(OUTS, 2), **fx(1, 2), xf=X_EQ, imm=3, xd=7)                  # F7: the second is in the feedback
-    op(sw=(OUTS, 2), **fx(1, 2), xf=X_EQ, imm=1, xd=3)                  # F3: the second is after the first
-    op(sw=(OUTS, 6), m=M_NPTR, **fx(0, 7), xf=X_FXZ, xd=5)              # the feedback's amount: by a node, or as it is
-    br('F5', 'FBPLAIN')
-    op(sw=(OUTS, 4), st=(ND, I_NP), **{'as': A_ST}, bs=B_FX, **fx(0, 16, 1), z=Z_0, sh=15, rw='FBA', fwe=1, fd=5, fsrc=F_Z)
+    op(sw=(OUTS, 2), **fx(0, 1), xf=X_FXZ, xd=3)                        # F3: no first biquad
+    op(sw=(OUTS, 2), **fx(1, 2), xf=X_EQ, imm=3, xd=4)                  # F4: the second is in the feedback
+    op(sw=(OUTS, 2), **fx(1, 2), xf=X_EQ, imm=1, xd=1)                  # F1: the second is after the first
+    op(sw=(OUTS, 6), m=M_NPTR, **fx(0, 7), xf=X_FXZ, xd=2)              # the feedback's amount: by a node, or as it is
+    br('F2', 'FBPLAIN')
+    op(sw=(OUTS, 4), st=(ND, I_NP), **{'as': A_ST}, bs=B_FX, **fx(0, 16, 1), z=Z_0, sh=15, rw='FBA', fwe=1, fd=2, fsrc=F_Z)
     jmp('FBGOT')
     label('FBPLAIN')
-    op(sw=(OUTS, 4), **{'as': A_IMM}, imm=1, bs=B_FX, **fx(0, 16, 1), z=Z_0, rw='FBA', fwe=1, fd=5, fsrc=F_Z)
-    label('FBGOT')                                                      # F5: there is no feedback
+    op(sw=(OUTS, 4), **{'as': A_IMM}, imm=1, bs=B_FX, **fx(0, 16, 1), z=Z_0, rw='FBA', fwe=1, fd=2, fsrc=F_Z)
+    label('FBGOT')                                                      # F2: there is no feedback
     label('AWAIT', loop=True)           # (the delay's two words, from the machine's memory)
     br('dlrdy', 'AWAIT', 1)
     op(m=M_SIDE, imm=0)
@@ -565,16 +567,16 @@ def program(before=None):
     op(m=M_CPS)
     a.wait('side', lead=-1)
     op(**{'as': A_DL}, pas=1, z=Z_0, rw='V')                            # what comes back
-    op(**{'as': A_IMM}, imm=0, pas=1, z=Z_0, rw='V', pkw=1, pc='F5')
-    br('F7', 'NOBQL', 1)
+    op(**{'as': A_IMM}, imm=0, pas=1, z=Z_0, rw='V', pkw=1, pc='F2')
+    br('F4', 'NOBQL', 1)
     op(m=M_BQ, imm=1)
     a.call('BQ')
     op(m=M_CPS)
     label('NOBQL')
     # by the feedback's amount, with what the last shift dropped: nothing is lost on average
     op(st=(OUT, I_CP, 8), cs=C_ST, **{'as': A_RF}, ra='V', bs=B_RF, rb='FBA', z=Z_C, rw='P')
-    op(**{'as': A_RF}, ra='P', pas=1, z=Z_0, sat=S_M15, **stw(OUT, I_CP, 8), pkw=1, pc='F5', pi=1)
-    op(**stw(OUT, I_CP, 8, W_ZERO), pkw=1, pc='F5')
+    op(**{'as': A_RF}, ra='P', pas=1, z=Z_0, sat=S_M15, **stw(OUT, I_CP, 8), pkw=1, pc='F2', pi=1)
+    op(**stw(OUT, I_CP, 8, W_ZERO), pkw=1, pc='F2')
     op(**{'as': A_RF}, ra='P', pas=1, z=Z_0, sh=15, rw='PX')
     op(st=(OUT, I_CP, 48), **{'as': A_ST}, pas=1, z=Z_0, sh=9, rw='AA', **stw(OUT, I_CP, 48, W_ZERO))
     op(cs=C_RF, rb='AA', **{'as': A_RF}, ra='PX', pas=1, z=Z_C, sat=S_S22, rw='V')
@@ -582,11 +584,11 @@ def program(before=None):
     br('drv', 'ANODRV', 1)
     a.call('DIST')
     label('ANODRV')
-    br('F6', 'ANOBQ0')
+    br('F3', 'ANOBQ0')
     op(m=M_BQ, imm=0)
     a.call('BQ')
     label('ANOBQ0')
-    br('F3', 'ANOBQ1', 1)
+    br('F1', 'ANOBQ1', 1)
     op(m=M_BQ, imm=1)
     a.call('BQ')
     label('ANOBQ1')

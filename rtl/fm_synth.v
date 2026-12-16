@@ -169,6 +169,9 @@ module fm_synth #(
     // ================================================================ settings, tables
     reg  [7:0]   s_lo [0:1023], s_hi [0:1023];
     reg  [9:0]   s_ra;
+    wire         e_srd;                    // (the envelopes' unit reads a word)
+    wire [6:0]   e_ca;                     // (... and a constant)
+    reg          erun;                     // the envelopes are being worked: the steps wait
     // Configured, the settings are 0, but for the parts that are on: every envelope and generator
     // (0x300 to 0x303), and every channel and the amp (0x304, bits 8 to 0)
     function [7:0] on0(input integer a, input integer hi);
@@ -178,7 +181,7 @@ module fm_synth #(
     always @(posedge clk) begin
         if (set_we && set_be[0]) s_lo[set_a] <= set_d[7:0];
         if (set_we && set_be[1]) s_hi[set_a] <= set_d[15:8];
-        if (u_sb != 3'd0) sw <= {s_hi[s_ra], s_lo[s_ra]};
+        if (u_sb != 3'd0 || e_srd) sw <= {s_hi[s_ra], s_lo[s_ra]};
     end
 
     generate if (RDBACK != 0) begin : rdback
@@ -208,7 +211,7 @@ module fm_synth #(
     initial $readmemh(CONST_FILE, crom);
     always @(posedge clk) begin
         sine_q <= sine_rom[ph[14] ? ~ph[13:4] : ph[13:4]];
-        cq     <= crom[{u_ct, u_ci ? u_cj : u_cg ? gidx : sw_nib}];
+        cq     <= crom[erun ? e_ca : {u_ct, u_ci ? u_cj : u_cg ? gidx : sw_nib}];
     end
 
     // The filter's g for each cutoff, of 2^24; and the soft curve: 15 bits a
@@ -295,153 +298,93 @@ module fm_synth #(
     reg          b19o, p19, pwrap, pmsb_p;         // (the last two: of the generator before, by number)
 
     // ================================================================ the envelopes
-    // Worked here, apart from the steps and with a multiplier of their own: as a sample starts and
-    // before any generator, those that are on, the lowest number first, five clocks each (and one
-    // for each that is off on the way). An envelope's two settings words are kept again here, to be
-    // read together, and its level, state and key in a RAM of its own. Where a step asks the state
-    // RAM for an envelope's node or for its top 16 bits, it is given them from that RAM.
+    // Worked here, apart from the steps and with a multiplier of their own: before the first
+    // generator, those that are on, the lowest number first, seven clocks each (and one for each that
+    // is off). The steps wait meanwhile, so this unit reads the settings and the constants and reads
+    // and writes the state RAM in their place. An envelope keeps one word there, at 32 + e of region 1:
+    //   15-0 its level's top 16 bits (what a generator reads), 32-25 its low 8, 34-33 its state,
+    //   35 its key, 36 its key went down in this sample
+    // and its node, the level's top 15 bits, at 33 + e of region 0.
     localparam [1:0] ST_A = 2'd0, ST_D = 2'd1, ST_S = 2'd2, ST_R = 2'd3;
-    reg  [7:0]   ea_lo [0:31], ea_hi [0:31], eb_lo [0:31], eb_hi [0:31];
-    reg  [31:0]  env_on = 32'hFFFFFFFF;    // the envelopes that are on (0x300, 0x301)
-    reg  [26:0]  ev [0:31];                // {key, state, level}
-    initial for (k = 0; k < 32; k = k + 1) begin
-        ea_lo[k] = 8'd0;  ea_hi[k] = 8'd0;  eb_lo[k] = 8'd0;  eb_hi[k] = 8'd0;  ev[k] = {1'b0, ST_R, 24'd0};
-    end
-    always @(posedge clk) if (set_we) begin
-        if (set_a[9:6] == 4'b0001 && !set_a[0] && set_be[0]) ea_lo[set_a[5:1]] <= set_d[7:0];
-        if (set_a[9:6] == 4'b0001 && !set_a[0] && set_be[1]) ea_hi[set_a[5:1]] <= set_d[15:8];
-        if (set_a[9:6] == 4'b0001 &&  set_a[0] && set_be[0]) eb_lo[set_a[5:1]] <= set_d[7:0];
-        if (set_a[9:6] == 4'b0001 &&  set_a[0] && set_be[1]) eb_hi[set_a[5:1]] <= set_d[15:8];
-        if (set_a == 10'h300 && set_be[0]) env_on[7:0]   <= set_d[7:0];
-        if (set_a == 10'h300 && set_be[1]) env_on[15:8]  <= set_d[15:8];
-        if (set_a == 10'h301 && set_be[0]) env_on[23:16] <= set_d[7:0];
-        if (set_a == 10'h301 && set_be[1]) env_on[31:24] <= set_d[15:8];
-    end
-    function [23:0] att(input [3:0] rate);
-        case (rate)
-            4'd1: att = 24'd44;
-            4'd2: att = 24'd79;
-            4'd3: att = 24'd142;
-            4'd4: att = 24'd255;
-            4'd5: att = 24'd459;
-            4'd6: att = 24'd826;
-            4'd7: att = 24'd1486;
-            4'd8: att = 24'd2675;
-            4'd9: att = 24'd4815;
-            4'd10: att = 24'd8666;
-            4'd11: att = 24'd15600;
-            4'd12: att = 24'd28079;
-            4'd13: att = 24'd50543;
-            4'd14: att = 24'd90977;
-            4'd15: att = 24'd163758;
-            default: att = 24'd0;
-        endcase
-    endfunction
-    function [16:0] fall(input [3:0] rate);
-        case (rate)
-            4'd1: fall = 17'd117;
-            4'd2: fall = 17'd191;
-            4'd3: fall = 17'd313;
-            4'd4: fall = 17'd514;
-            4'd5: fall = 17'd843;
-            4'd6: fall = 17'd1382;
-            4'd7: fall = 17'd2267;
-            4'd8: fall = 17'd3717;
-            4'd9: fall = 17'd6096;
-            4'd10: fall = 17'd9996;
-            4'd11: fall = 17'd16390;
-            4'd12: fall = 17'd26871;
-            4'd13: fall = 17'd44047;
-            4'd14: fall = 17'd72176;
-            4'd15: fall = 17'd118205;
-            default: fall = 17'd0;
-        endcase
-    endfunction
-    reg          erun;                     // they are being worked: the steps wait
-    reg  [2:0]   ep;
-    reg  [31:0]  em;                       // those on and not yet worked: bit 0 is envelope ei's
+    reg  [3:0]   ep;
+    reg  [31:0]  eon;                      // those on, as the sample started
     reg  [4:0]   ei;
-    reg  [31:0]  erose;                    // the envelopes whose keys went down in this sample
-    wire [15:0]  e_a   = {ea_hi[ei], ea_lo[ei]};           // AR, DR, SL, RR
-    wire [15:0]  e_b   = {eb_hi[ei], eb_lo[ei]};           // NOTE, GSRC
-    wire [6:0]   e_gs  = e_b[10:4];
-    wire         e_gse = (e_gs >= 7'd33) && (e_gs <= 7'd64);   // its key is another envelope's node
-    wire [26:0]  e_v   = ev[ei];
-    wire [23:0]  e_lv  = e_v[23:0];
-    wire [23:0]  e_tgt = {e_a[11:8], e_a[11:8], e_a[11:8], e_a[11:8], 8'd0};       // SL x 4369, 8 places up
-    // the RAM's second reading: for a key that is an envelope's node, and for the steps
-    wire [6:0]   m_pl   = place(u_si, u_sj);
-    wire [6:0]   m_pl33 = m_pl - 7'd33;
-    wire [6:0]   e_gs33 = e_gs - 7'd33;
-    wire [4:0]   er_a   = erun ? e_gs33[4:0] : (u_sr == 3'd1) ? m_pl[4:0] : m_pl33[4:0];
-    reg  [23:0]  er_q;
-    reg          er_lv, er_nd;
-    always @(posedge clk) begin
-        er_q  <= ev[er_a][23:0];
-        er_lv <= (u_sr == 3'd1) && (m_pl[6:5] == 2'b01);                    // its top 16 bits
-        er_nd <= (u_sr == 3'd0) && (m_pl >= 7'd33) && (m_pl <= 7'd64);      // its node
-    end
-    wire [39:0]  st_qm = er_lv ? {24'd0, er_q[23:8]} : er_nd ? {25'd0, er_q[23:9]} : st_q;
-
+    reg  [3:0]   e_note;
+    reg  [6:0]   e_gs;
+    reg  [26:0]  e_c;                      // {key, state, level}, as they were
+    wire [23:0]  e_lv  = e_c[23:0];
+    wire [23:0]  e_tgt = {sw[11:8], sw[11:8], sw[11:8], sw[11:8], 8'd0};           // SL x 4369, 8 places up
+    wire         e_onb = eon[erun ? ei : nptr[4:0]];       // envelope ei is on (for the steps: a generator's is)
+    assign       e_srd = erun && (ep == 4'd1 || ep == 4'd2 || (ep == 4'd4 && e_onb) || ep == 4'd5);
+    wire [9:0]   e_sra = (ep == 4'd1) ? 10'h300 : (ep == 4'd2) ? 10'h301 : {4'b0001, ei, ep == 4'd4};
+    wire [9:0]   e_sta = (ep == 4'd5) ? {3'd1, 2'b01, ei} : {3'd0, e_gs};          // its word; its key's node
     reg          e_key, e_rise;
     reg  [1:0]   e_s;
     reg  signed [24:0] e_x;
-    wire         e_gt = (e_x > 25'sd0);            // (in its decay: it is above its sustain level)
-    reg  signed [17:0] e_y;
     reg  signed [42:0] e_p;
-    wire         e_k   = (e_gs == 7'd0) ? gate_s[e_b[3:0]] : e_gse ? (er_q[23:9] != 15'd0)
-                       : (!st_q[15] && st_q[14:0] != 15'd0);
-    wire [1:0]   e_s1  = (e_k && !e_v[26]) ? ST_A : (!e_k && e_v[26]) ? ST_R : e_v[25:24];
-    wire [23:0]  e_d   = (e_p[41:24] == 18'd0) ? 24'd1 : {6'd0, e_p[41:24]};       // the share, and never less than 1
-    wire [24:0]  e_up  = {1'b0, e_lv} + {1'b0, att(e_a[3:0])};
-    wire [23:0]  e_dn  = e_lv - e_d;
+    wire         e_gt  = (e_x > 25'sd0);                   // (in its decay: it is above its sustain level)
+    wire         e_k   = (e_gs == 7'd0) ? gate_s[e_note] : (!st_q[15] && st_q[14:0] != 15'd0);
+    wire [1:0]   e_s1  = (e_k && !e_c[26]) ? ST_A : (!e_k && e_c[26]) ? ST_R : e_c[25:24];
+    // its rates' numbers, from the constants: its attack's step, then how fast it falls for the multiply
+    assign       e_ca  = (ep == 4'd7) ? {3'd1, (e_s1 == ST_D) ? sw[7:4] : sw[15:12]} : {3'd0, sw[3:0]};
+    wire [23:0]  e_d   = {6'd0, e_p[41:25], e_p[24] | (e_p[41:24] == 18'd0)};      // the share, and never less than 1
+    // one adder for the level and its step up, or the level less its share
+    wire         e_add = (e_s == ST_A);
+    reg  [23:0]  e_att;                    // its attack's step (kept from the constants, for the timing)
+    wire [24:0]  e_b   = e_add ? {1'b0, e_att} : {1'b0, e_d};
+    wire [24:0]  e_sum = e_add ? {1'b0, e_lv} + e_b : {1'b0, e_lv} - e_b;
     reg  [23:0]  e_new;
     reg  [1:0]   e_sn;
     always @* begin
         e_new = e_lv;
         e_sn  = e_s;
         case (e_s)
-            ST_A: if (e_a[3:0] != 4'd0) begin
-                if (e_up >= 25'h0FFFFFF) begin e_new = 24'hFFFFFF;  e_sn = ST_D; end
-                else e_new = e_up[23:0];
+            ST_A: if (sw[3:0] != 4'd0) begin
+                if (e_sum >= 25'h0FFFFFF) begin e_new = 24'hFFFFFF;  e_sn = ST_D; end
+                else e_new = e_sum[23:0];
             end
             ST_D: if (!e_gt) e_sn = ST_S;
-                else if (e_a[7:4] != 4'd0) begin
-                    if (e_dn <= e_tgt) begin e_new = e_tgt;  e_sn = ST_S; end
-                    else e_new = e_dn;
+                else if (sw[7:4] != 4'd0) begin
+                    if (e_sum[23:0] <= e_tgt) begin e_new = e_tgt;  e_sn = ST_S; end
+                    else e_new = e_sum[23:0];
                 end
-            ST_R: if (e_a[15:12] != 4'd0 && e_lv != 24'd0) e_new = e_dn;
+            ST_R: if (sw[15:12] != 4'd0 && e_lv != 24'd0) e_new = e_sum[23:0];
             default: ;
         endcase
     end
+    wire         e_we  = erun && (ep == 4'd9 || ep == 4'd10);
+    wire [9:0]   e_wa  = (ep == 4'd9) ? {3'd1, 2'b01, ei} : {3'd0, 7'd33 + {2'b00, ei}};
+    wire [39:0]  e_wd  = (ep == 4'd9) ? {3'd0, e_rise, e_key, e_sn, e_new[7:0], 9'd0, e_new[23:8]} : {25'd0, e_new[23:9]};
     always @(posedge clk) begin
         case (ep)
-            3'd0: if (erun) begin                          // the next that is on
-                if (em == 32'd0) erun <= 1'b0;
-                else if (em[0]) ep <= 3'd1;
-                else begin ei <= ei + 5'd1;  em <= {1'b0, em[31:1]}; end
+            4'd1: ep <= 4'd2;                              // (which are on: 0x300 and 0x301 are read)
+            4'd2: begin eon[15:0] <= sw;  ep <= 4'd3; end
+            4'd3: begin eon[31:16] <= sw;  ei <= 5'd0;  ep <= 4'd4; end
+            4'd4: begin                                    // if this one is on, its second word is read
+                if (e_onb) ep <= 4'd5;
+                else if (ei == 5'd31) begin erun <= 1'b0;  ep <= 4'd0; end
+                else ei <= ei + 5'd1;
             end
-            3'd1: ep <= 3'd2;                              // (its key's node is read)
-            3'd2: begin                                    // its key, and what there is to multiply
+            4'd5: begin e_note <= sw[3:0];  e_gs <= sw[10:4];  ep <= 4'd6; end      // (its first, and its word)
+            4'd6: begin e_c <= {st_q[35:33], st_q[15:0], st_q[32:25]};  ep <= 4'd7; end     // (its key's node)
+            4'd7: begin                                    // its key, and what there is to multiply
                 e_key  <= e_k;
-                e_rise <= e_k && !e_v[26];
+                e_rise <= e_k && !e_c[26];
                 e_s    <= e_s1;
+                e_att  <= cq[23:0];
                 e_x    <= (e_s1 == ST_D) ? {1'b0, e_lv} - {1'b0, e_tgt} : {1'b0, e_lv};
-                e_y    <= {1'b0, fall((e_s1 == ST_D) ? e_a[7:4] : e_a[15:12])};
-                ep     <= 3'd3;
+                ep     <= 4'd8;
             end
-            3'd3: begin e_p <= e_x * e_y;  ep <= 3'd4; end
-            default: begin
-                erose[ei] <= e_rise;
-                ei        <= ei + 5'd1;
-                em        <= {1'b0, em[31:1]};
-                ep        <= 3'd0;
+            4'd8: begin e_p <= e_x * $signed({1'b0, cq[16:0]});  ep <= 4'd9; end
+            4'd9: ep <= 4'd10;                             // (its word is written, then its node)
+            4'd10: begin
+                if (ei == 5'd31) begin erun <= 1'b0;  ep <= 4'd0; end
+                else begin ei <= ei + 5'd1;  ep <= 4'd4; end
             end
+            default: ;
         endcase
-        if (u_m == 5'd14) begin em <= env_on;  ei <= 5'd0;  erun <= 1'b1;  ep <= 3'd0;  erose <= 32'd0; end
-        // (one way into the RAM: an envelope's new level, or the reset's sweep)
-        if (clr || ep == 3'd4) ev[clr ? cx[4:0] : ei] <= clr ? {1'b0, ST_R, 24'd0} : {e_key, e_sn, e_new};
-        if (rst) begin erun <= 1'b0;  ep <= 3'd0;  erose <= 32'd0; end
+        if (u_m == 5'd1) begin erun <= 1'b1;  ep <= 4'd1; end
+        if (rst) begin erun <= 1'b0;  ep <= 4'd0; end
     end
 
     // ================================================================ a step's first clock
@@ -539,7 +482,7 @@ module fm_synth #(
     wire [8:0]   frac_n = 9'd256 - {1'b0, ph[7:0]};
     always @* begin
         case (u_as)
-            4'd1:    bus_a = st_qm;
+            4'd1:    bus_a = st_q;
             4'd2:    bus_a = {{24{w_sel[15]}}, w_sel};
             4'd3:    bus_a = {15'd0, cq};
             4'd4:    bus_a = {16'd0, sw[7:0], flo};
@@ -567,7 +510,7 @@ module fm_synth #(
             default: bus_b = rfb[17:0];
         endcase
         case (u_cs)
-            2'd1:    bus_c = st_qm;
+            2'd1:    bus_c = st_q;
             2'd2:    bus_c = 40'd1 << u_imm[4:0];
             2'd3:    bus_c = {st_q[23:0], 16'd0};
             default: bus_c = rfb;
@@ -595,7 +538,8 @@ module fm_synth #(
             3'd7:    s_ra = {4'b1100, u_swd};                               // the parts that are on
             default: s_ra = {4'b1010, u_swd};
         endcase
-        st_ra = erun ? {3'd0, e_gs} : {u_sr, place(u_si, u_sj)};     // (an envelope's key: a node)
+        if (erun) s_ra = e_sra;
+        st_ra = erun ? e_sta : {u_sr, place(u_si, u_sj)};
     end
 
     wire [2:0]   whk = (u_imm[3:2] == 2'd0) ? wh0 : (u_imm[3:2] == 2'd1) ? wh1 : wh2;
@@ -603,7 +547,6 @@ module fm_synth #(
     always @* begin
         cv = 32'd0;
         cv[8:1] = fl;
-        cv[9]   = (ix == u_imm[4:0]);
         cv[10]  = due;
         cv[11]  = !erun;                                   // the envelopes are done
         cv[14]  = (whk == whc);
@@ -654,26 +597,34 @@ module fm_synth #(
     wire [4:0]   sh_e = a2_shv ? (5'd8 - {2'b00, fbv}) : a2_sh;
     reg  signed [47:0] sv;                 // ACC, shifted
     reg  signed [39:0] r;
+    // The limit: to so many bits, signed or not. lim marks the bits that must then all be as the sign
+    // (signed) or 0 (not); a result past the limit is those bits, or the others, set
+    reg  [46:0]  lim;
+    reg          lim_s, lim_on;
+    always @* begin
+        lim_s  = 1'b1;
+        lim_on = 1'b1;
+        case (a3_sat)
+            4'd1:    lim = {47{1'b1}} << 15;                                // 16 bits, signed
+            4'd2:    lim = {47{1'b1}} << 21;                                // 22
+            4'd3:    lim = {47{1'b1}} << 31;                                // 32
+            4'd4:    begin lim = {47{1'b1}} << 16;  lim_s = 1'b0; end       // 16 bits, not signed
+            4'd5:    begin lim = {47{1'b1}} << 24;  lim_s = 1'b0; end       // 24
+            4'd7:    begin lim = {47{1'b1}} << 11;  lim_s = 1'b0; end       // 11
+            4'd8:    lim = (DLMEM != 0) ? {47{1'b1}} << 15 : {47{1'b1}} << 17;      // the delay's: 16 or 18 bits
+            default: begin lim = 47'd0;  lim_on = 1'b0; end
+        endcase
+    end
+    wire         l_pos = lim_on && !sv[47] && (|(sv[46:0] & lim));
+    wire         l_neg = lim_on && sv[47] && !(lim_s && (&(sv[46:0] | ~lim)));
+    wire [39:0]  l_r   = l_pos ? ~lim[39:0] : l_neg ? (lim_s ? lim[39:0] : 40'd0) : sv[39:0];
     always @* case (a3_sat)
-        4'd1:    r = (sv > 48'sd32767) ? 40'sd32767 : (sv < -48'sd32768) ? -40'sd32768 : sv[39:0];
-        4'd2:    r = (sv > 48'sd2097151) ? 40'sd2097151 : (sv < -48'sd2097152) ? -40'sd2097152 : sv[39:0];
-        4'd3:    r = (sv > 48'sd2147483647) ? 40'sd2147483647 : (sv < -48'sd2147483648) ? -40'sd2147483648 : sv[39:0];
-        4'd4:    r = sv[47] ? 40'sd0 : (sv > 48'sd65535) ? 40'sd65535 : sv[39:0];
-        4'd5:    r = sv[47] ? 40'sd0 : (sv > 48'sd16777215) ? 40'sd16777215 : sv[39:0];
         4'd6:    r = {15'd0, a3_sz & sv[24], (a3_sz && sync && pwrap) ? 24'd0 : sv[23:0]};
-        4'd7:    r = sv[47] ? 40'sd0 : (sv > 48'sd2047) ? 40'sd2047 : sv[39:0];
-        4'd8:    r = (DLMEM != 0) ? ((sv > 48'sd32767) ? 40'sd32767 : (sv < -48'sd32768) ? -40'sd32768 : sv[39:0])
-                 : (sv > 48'sd131071) ? 40'sd131071 : (sv < -48'sd131072) ? -40'sd131072 : sv[39:0];   // the delay's limit
         4'd9:    r = {25'd0, sv[14:0]};
-        default: r = sv[39:0];
+        default: r = l_r;
     endcase
     wire         r_z = (r == 40'sd0);
-    reg          fnew;
-    always @* case (a3_fsrc)
-        3'd1:    fnew = r_z;
-        3'd2:    fnew = sv[47] | r_z;
-        default: fnew = sv[47];
-    endcase
+    wire         fnew = r_z;                   // (a flag from a result: it is 0)
 
     // The envelope's key: its note's, or a node above 0
     wire [3:0]   d_gd = sw[12:9], d_sn = sw[3:0], d_nx = sw[11:8];
@@ -686,10 +637,11 @@ module fm_synth #(
             2'd3:    st_wd = 40'd0;
             default: st_wd = r;
         endcase
+        if (e_we) begin st_we = 1'b1;  st_wa = e_wa;  st_wd = e_wd; end
         if (clr) begin
             st_we = 1'b1;
             st_wa = cx[9:0];
-            st_wd = (cx[9:7] == 3'd5) ? {17'd0, seed[cx[4:0]]} : (cx[9:7] == 3'd2) ? 40'd3 : 40'd0;
+            st_wd = (cx[9:7] == 3'd5) ? {17'd0, seed[cx[4:0]]} : (cx[9:5] == 5'b00101) ? {7'd3, 33'd0} : 40'd0;     // (an envelope: released, at 0)
         end
     end
 
@@ -727,7 +679,7 @@ module fm_synth #(
         a3_k <= a2_k;  a3_hw <= a2_hw;
         // clock 3
         if (a3_rwe && a3_ok) rf[a3_rw] <= r;
-        if (a3_fwe && a3_ok) fl[a3_fd] <= fnew;
+        if (a3_fwe && a3_ok) fl[2] <= fnew;        // (the one flag a result sets)
         if (a3_ok) case (a3_m2)
             4'd1: ph <= r[15:0];
             4'd2: p19 <= r[19];
@@ -756,12 +708,12 @@ module fm_synth #(
         // a step's strobes, as it starts
         if (u_xf == 2'd1) fl[u_xd] <= (fx == 18'd0);
         if (u_xf == 2'd2) fl[u_xd] <= (fx[7:0] == u_imm);
-        if (u_xf == 2'd3) fl[u_xd] <= (st_q[23:0] == 24'd0);
+        fl[7:5] <= 3'd0;                               // (five flags are used)
         case (u_m)
             5'd3: begin pwrap <= st_q[24];  pmsb_p <= st_q[23];  wave <= sw[2:0];  mult <= sw[6:3];  sync <= sw[7];  ring <= sw[8];  restart <= sw[9];  fbv <= sw[12:10]; end
             5'd4: begin pw <= sw[11:0];  tsel <= sw[15:12]; end
             5'd5: begin
-                nt <= sw[3:0];  nptr <= {2'b00, sw[8:4]};  cptr <= d_gd[2:0] - 3'd1;  g_rose <= erose[sw[8:4]];
+                nt <= sw[3:0];  nptr <= {2'b00, sw[8:4]};  cptr <= d_gd[2:0] - 3'd1;
                 pv <= (d_gd != 4'd0) && ({28'd0, d_gd} <= NC) && ch_on[d_gd[2:0] - 3'd1];
             end
             5'd6: begin
@@ -774,7 +726,7 @@ module fm_synth #(
             5'd8: lfsr <= st_q[22:0];
             5'd9: b19o <= st_q[19];
             5'd10: if (wave == 3'd4 && p19 && !b19o) lfsr <= {lfsr[21:0], lfsr[22] ^ lfsr[17]};
-            5'd11: det0 <= (sw[15:8] == 8'd0);
+            5'd11: begin det0 <= (sw[15:8] == 8'd0);  g_rose <= st_q[36] && e_onb; end     // (and its envelope's key went down)
             5'd12: if (u_imm[0]) dlb[31:16] <= sw; else dlb[15:0] <= sw;
             5'd14: begin due <= 1'b0;  gate_s <= gate; end
             5'd15: begin cptr <= d_sn[2:0] - 3'd1;  pv <= (d_sn != 4'd0) && ({28'd0, d_sn} <= NC) && ch_on[d_sn[2:0] - 3'd1]; end

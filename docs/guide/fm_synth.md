@@ -144,7 +144,7 @@ The bits are five ordinary settings. A 1 is on.
 | `0x304` | 7–0 | Channels 0 to 7 |
 | | 8 | The amp |
 
-When the FPGA starts, every part is on. That always works and you never have to think about it, but it costs 1,262 ticks with everything silent: well over half the budget is gone before a note is played. It is fine for trying things out and for small tunes.
+When the FPGA starts, every part is on. That always works and you never have to think about it, but it costs 1,334 ticks with everything silent: nearly two thirds of the budget is gone before a note is played. It is fine for trying things out and for small tunes.
 
 To use only envelopes 0 and 1, generators 0 to 2 and channel 0:
 
@@ -156,7 +156,7 @@ fm_write(0x303, 0x0000);
 fm_write(0x304, 0x0001);    /* channel 0; no amp    */
 ```
 
-That costs about 175 ticks in place of 1,262.
+That costs about 210 ticks in place of 1,334.
 
 A write replaces a whole word, so software keeps its own copy of the five words. To switch one part, it changes the bit in its copy and writes that word. One write switches a part, and the core takes it cleanly: there is no moment when a change is half made.
 
@@ -172,8 +172,8 @@ Measured on the core, in ticks of its clock:
 
 | Part | Ticks |
 |------|-------|
-| Making the sample: always | 70 |
-| An envelope, at rest or moving | 5 |
+| Making the sample: always | 106 |
+| An envelope, at rest or moving | 6 |
 | A generator that nothing moves | 26 |
 | ... if it plays a wavetable | 8 more |
 | ... if another part bends it | 8 more |
@@ -186,11 +186,11 @@ Measured on the core, in ticks of its clock:
 | ... with its distortion on | 132 more |
 | ... for each of its two filters in use | 74 more |
 
-To see whether a tune fits, add up its busiest moment. For example: 16 envelopes (80), 20 generators (520) of which 8 are bent by another (64 more), 4 channels (64) all with filters (288) and one with distortion (66), and the amp with its distortion and one filter (274), plus the fixed 70, come to about 1,430. That fits easily.
+To see whether a tune fits, add up its busiest moment. For example: 16 envelopes (96), 20 generators (520) of which 8 are bent by another (64 more), 4 channels (64) all with filters (288) and one with distortion (66), and the amp with its distortion and one filter (274), plus the fixed 106, come to about 1,480. That fits easily.
 
-The envelopes are cheap because they have a small unit of their own beside the main engine. (The first few cost nothing at all: they are worked while the engine is still getting ready.)
+The envelopes are cheap because they have a small unit of their own beside the main engine.
 
-The 75-second demo tune is a useful yardstick. With every part on it does not fit. With its driver switching on only the parts in use it does, with a fifth of the time to spare: its busiest moment needs 1,652 ticks, and its next busiest passage about 1,430.
+The 75-second demo tune is a useful yardstick. With every part on it does not fit. With its driver switching on only the parts in use it does, with a fifth of the time to spare: its busiest moment needs 1,718 ticks, and its next busiest passage about 1,500.
 
 ## 5. A worked example
 
@@ -375,7 +375,7 @@ fm_write(0x303, 0x0000);
 fm_write(0x304, 0x0107);            /* channels 0 to 2, and the amp      */
 ```
 
-With all three notes sounding the example then takes 634 ticks a sample at most, measured on the core. Left on, the 56 parts it does not use would add about 860.
+With all three notes sounding the example then takes 680 ticks a sample at most, measured on the core. Left on, the 56 parts it does not use would add about 890.
 
 ## 6. Writing a driver
 
@@ -545,7 +545,7 @@ fm_synth #(.NN(16), .NC(8), .RDBACK(1), .NT(16), .DLEN(16), .DLMEM(1), .AW(21)) 
 - **The hex files.** The core reads `fm_synth_ucode.hex`, `fm_synth_const.hex`, `fm_synth_gtab.hex`, `fm_synth_tanh.hex` and `fm_synth_sine.hex` from `rtl/`. Add them to the project, and run simulations from a directory where they can be found: without them the core never finishes a sample.
 - **The echo's delay.** `DLEN` sets its length: 2^`DLEN` samples a side. With `DLMEM` 0 it is block RAM in the core, 16 blocks at `DLEN` 14 (a third of a second). With `DLMEM` 1 it is in the machine's memory through the memory port, as one more requester on the scheduler: two reads and two writes a sample, 16-bit words, 2 × 2^`DLEN` of them starting at the word address in `DLBASE`. `DLEN` 16 is 1.37 seconds in 131,072 words. Software must write `DLBASE` and clear that memory before it raises `FBAMT`. The amp waits for its two reads, so a slow scheduler makes each sample take longer.
 - **The output.** `out_l` and `out_r` go to `sigma_delta2`, to HDMI audio, or are added to `audio_engine`'s.
-- **Size,** measured alone on an xc7a35t-2 at 100 MHz with `DLMEM` 1: 2,407 LUTs, 1,110 flip-flops, 3 DSP blocks, 7 RAMB36 and 10 RAMB18, 1.1 ns of slack.
+- **Size,** measured alone on an xc7a35t-2 at 100 MHz with `DLMEM` 1: 1,942 LUTs, 1,083 flip-flops, 3 DSP blocks, 7 RAMB36 and 10 RAMB18, 0.8 ns of slack.
 
 ## 9. Things that catch people out
 

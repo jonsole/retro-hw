@@ -21,13 +21,13 @@ BUDGET = 2083
 def reckon(s):
     """About how many clocks a sample takes with these parts on, these settings and envelopes; and
     how many of its envelopes are moving."""
-    r, n, moving = s.ram, 70, 0
+    r, n, moving = s.ram, 106, 0
     for kind, i in s.lst:
         if kind == 1:
             e = s.env[i]
             m = not (e.state == 'S' or (e.state == 'R' and e.env == 0))
             moving += m
-            n += 5
+            n += 6
         elif kind == 2:
             b = A_GEN + 8 * i
             ins = sum(1 for w in r[b + 4:b + 7] if w & 127)
