@@ -373,8 +373,11 @@ module layer_fetch #(
     reg           nxt_fill, nxt_last, nxt_gen, nxt_flip, nxt_bsel;
     reg  [AW-1:0] nxt_addr;
     wire          b_abort = line_go || ptr_wr;
-    wire          b_go    = !rst && phase && !b_abort && !(req && !ack && nxt_v)
+    // (b_go0: as b_go, but for a pointer write. ptr_wr comes late in the
+    // clock, so what hangs on it is worked out both ways and chosen last)
+    wire          b_go0   = !rst && phase && !line_go && !(req && !ack && nxt_v)
                             && (!a_gstart || left[a_pick] != 12'd0);
+    wire          b_go    = b_go0 && !ptr_wr;
     wire          a_tile  = (TILES != 0) && t_tile[a_pick];
     wire          a_ent   = (TILES != 0) && (a_slot < 4'd2);
     wire [PW-1:0] pt_next;                                          // a_pt + 2 (the shared adder, below)
@@ -541,25 +544,37 @@ module layer_fetch #(
         if (dat_wr && ds_ok && DATWRITE != 0) begin h_sel <= dat_sel;  h_d <= dat_wdata;  h_be <= dat_be; end
     end
 
-    // Next clock's request (the same choice as below), for the urgent register
-    reg           n_req, n_ent;
-    reg  [LW-1:0] n_layer;
-    reg  [9:0]    n_rem;
-    always @(*) begin
-        n_req = req;  n_layer = req_layer;  n_ent = req_ent;
-        if (line_go) n_req = 1'b0;
-        else if ((!req || ack) && nxt_v) begin n_req = 1'b1; n_layer = nxt_layer; n_ent = (TILES != 0) && nxt_slot < 4'd2; end
-        else if ((!req || ack) && b_go) begin n_req = 1'b1; n_layer = a_pick; n_ent = a_ent; end
-        else if (ack) n_req = 1'b0;
-        n_rem = (b_go && a_pick == n_layer) ? a_rem_n : rem[n_layer];
+    // Next clock's request (the same choice as below), for the urgent
+    // register: worked out with B going if nothing but a pointer write stops
+    // it (v = 1) and with B held (v = 0); ptr_wr chooses between the two
+    reg  [1:0]    urg_c;
+    always @(*) begin : urg
+        integer       v;
+        reg           bg, n_req, n_ent;
+        reg  [LW-1:0] n_layer;
+        reg  [9:0]    n_rem;
+        reg  [1:0]    n_lb;
+        reg  [4:0]    n_wl;
+        reg  [10:0]   n_dl0, n_dle, n_dl;
+        reg  [31:0]   n_mark;
+        for (v = 0; v < 2; v = v + 1) begin
+            bg = (v != 0) && b_go0;
+            n_req = req;  n_layer = req_layer;  n_ent = req_ent;
+            if (line_go) n_req = 1'b0;
+            else if ((!req || ack) && nxt_v) begin n_req = 1'b1; n_layer = nxt_layer; n_ent = (TILES != 0) && nxt_slot < 4'd2; end
+            else if ((!req || ack) && bg) begin n_req = 1'b1; n_layer = a_pick; n_ent = a_ent; end
+            else if (ack) n_req = 1'b0;
+            n_rem  = (bg && a_pick == n_layer) ? a_rem_n : rem[n_layer];
+            n_lb   = lb_of(g_dep[n_layer]);                                          // the group's own depth
+            n_wl   = n_ent ? {4'd0, n_rem[1]} + {4'd0, n_rem[0]} + 5'd1 + ((n_lb == 2'd0) ? 5'd2 : (5'd1 << n_lb))
+                           : {1'b0, ones(n_rem[9:2])} + 5'd1;                         // words not yet through B, + 1
+            n_dl0  = {1'b0, dl[n_layer]};
+            n_dle  = (dl[n_layer] == DL_NONE) ? 11'h3FF : n_dl0 + ({5'd0, 6'd59} << hscale[2*n_layer +: 2]);
+            n_dl   = n_ent ? n_dle : n_dl0;
+            n_mark = URG_BASE + URG_WORD * {27'd0, n_wl};                            // 32-bit: no width to cut
+            urg_c[v] = n_req && ({21'd0, n_dl} < n_mark);
+        end
     end
-    wire [1:0]  n_lb  = lb_of(g_dep[n_layer]);                                      // the group's own depth
-    wire [4:0]  n_wl  = n_ent ? {4'd0, n_rem[1]} + {4'd0, n_rem[0]} + 5'd1 + ((n_lb == 2'd0) ? 5'd2 : (5'd1 << n_lb))
-                              : {1'b0, ones(n_rem[9:2])} + 5'd1;                       // words not yet through B, + 1
-    wire [10:0] n_dl0 = {1'b0, dl[n_layer]};
-    wire [10:0] n_dle = (dl[n_layer] == DL_NONE) ? 11'h3FF : n_dl0 + ({5'd0, 6'd59} << hscale[2*n_layer +: 2]);
-    wire [10:0] n_dl  = n_ent ? n_dle : n_dl0;
-    wire [31:0] n_mark = URG_BASE + URG_WORD * {27'd0, n_wl};                        // 32-bit: no width to cut
 
     always @(posedge clk) begin
         lsync   <= {lsync[1:0], line_t};
@@ -572,7 +587,7 @@ module layer_fetch #(
                 first_take[n] <= 1'b0;
             end else if (dl[n] != 10'd0 && dl[n] != DL_NONE) dl[n] <= dl[n] - 1'b1;
 
-        urgent <= !rst && n_req && ({21'd0, n_dl} < n_mark);
+        urgent <= !rst && (ptr_wr ? urg_c[0] : urg_c[1]);
 
         if (rst) begin
             req    <= 1'b0;   req_ent <= 1'b0;   req_layer <= {LW{1'b0}};
