@@ -2,6 +2,8 @@
 # Python): random settings, wiring, wavetables, parts on and off, and gates, every
 # output sample compared. The model writes the vectors; the bench plays
 # them. model/ucode.py writes the core's steps and tables (rtl/fm_synth_*.hex).
+# Last, the listings in docs/guide/fm_synth.md are checked against the words
+# model/guide_example.py plays.
 IVERILOG ?= iverilog
 VVP      ?= vvp
 PYTHON   ?= python
@@ -12,6 +14,7 @@ SAMPLES  := 1200
 .PHONY: test
 test: $(SEEDS:%=build/seed%.log) build/seedm1.log build/seedm3.log
 	@for f in $^; do grep -q '^TEST PASSED' $$f || { echo "FAILED: $$f"; exit 1; }; done
+	@cd model && $(PYTHON) guide_example.py check
 	@echo "fm_synth: all passed"
 
 build/seed%.log: build/tb.vvp build/vec_%.txt
