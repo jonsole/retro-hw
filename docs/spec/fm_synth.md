@@ -165,12 +165,12 @@ Parts are numbered from 0. A field that picks a channel holds its number plus 1,
 
 **On and off.** A bit a part: 1, and the part is worked each sample; 0, and it is not, takes no time and keeps what it has, and what is sent to a channel or to the amp that is 0 is lost (S29). Configured, every one is 1.
 
-| Address | Bits | Meaning |
-|---------|------|---------|
-| 0x300, 0x301 | 15–0 each | The envelopes: envelope e is bit e of the two words together, the low word first |
-| 0x302, 0x303 | 15–0 each | The generators, the same way |
-| 0x304 | 7–0 | The channels: channel c is bit c |
-| | 8 | The amp |
+| Address | Name | Bits | Meaning |
+|---------|------|------|---------|
+| 0x300, 0x301 | ENVON_LO, ENVON_HI | 15–0 each | The envelopes: envelope e is bit e of the two words together, the low word first |
+| 0x302, 0x303 | GENON_LO, GENON_HI | 15–0 each | The generators, the same way |
+| 0x304 | CHANON | 7–0 | The channels: channel c is bit c |
+| | | 8 | The amp |
 
 ### 2.6 Memory (with `DLMEM` or `WTMEM`)
 
