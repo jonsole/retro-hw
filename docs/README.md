@@ -31,6 +31,7 @@ Each machine documents its own instantiation: the registers that drive a core, t
 | SPI byte master (for an SD card) | `rtl/spi_byte.v` | [spec/spi_byte.md](spec/spi_byte.md) | [guide/spi_byte.md](guide/spi_byte.md) |
 | HDMI packets: sound and InfoFrames in data islands | `rtl/hdmi_packets.v` | [spec/hdmi_packets.md](spec/hdmi_packets.md) | [guide/hdmi_packets.md](guide/hdmi_packets.md) |
 | Audio engine: sample channels mixed to stereo | `rtl/audio_engine.v` | [spec/audio_engine.md](spec/audio_engine.md) | [guide/audio_engine.md](guide/audio_engine.md) |
+| FM synthesiser with filters and distortion (draft; the spec's sections 3 to 5 still describe an earlier engine: see its S28 and S29) | `rtl/fm_synth.v`, `fm_synth_sine.hex`, `fm_synth_ucode.hex`, `fm_synth_const.hex`, `fm_synth_gtab.hex`, `fm_synth_tanh.hex` | [spec/fm_synth.md](spec/fm_synth.md) | [guide/fm_synth.md](guide/fm_synth.md) (for programmers too) |
 | Platform parts: HDMI output, DDR output register | `platform/artix7/hdmi_out.v`, `oddr.v`, `lint_stub.v`; `platform/sim/oddr.v` | [spec/platform.md](spec/platform.md) | [guide/platform.md](guide/platform.md) |
 
 ## Decisions
