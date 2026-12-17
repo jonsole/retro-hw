@@ -103,33 +103,42 @@ module dmac #(
                                                                  req;        //    then any
     wire [N-1:0]  win  = start_next ? first(pick) : {N{1'b0}};
 
-    // The winner's number, and its cycle: an AND-OR mux, as win is one-hot
-    reg  [TW-1:0]   tag;
-    reg             w_we;
-    reg  [AW-1:0]   w_addr;
-    reg  [DW-1:0]   w_wdata;
-    reg  [DW/8-1:0] w_be;
+    // Encode the one-hot winner once for the cycle and return tag.
+    reg [TW-1:0] tag;
     integer k;
     always @(*) begin
         tag = {TW{1'b0}};
-        w_we = 1'b0;
-        w_addr = {AW{1'b0}};
-        w_wdata = {DW{1'b0}};
-        w_be = {(DW/8){1'b0}};
-        for (k = 0; k < N; k = k + 1) begin
-            tag     = tag     | ({TW{win[k]}} & k[TW-1:0]);
-            w_we    = w_we    | (win[k] & we[k]);
-            w_addr  = w_addr  | ({AW{win[k]}} & addr[k*AW +: AW]);
-            w_wdata = w_wdata | ({DW{win[k]}} & wdata[k*DW +: DW]);
-            w_be    = w_be    | ({(DW/8){win[k]}} & be[k*(DW/8) +: DW/8]);
-        end
+        for (k = 0; k < N; k = k + 1)
+            tag = tag | ({TW{win[k]}} & k[TW-1:0]);
     end
+    assign go = start_next && |req;
 
-    assign go       = start_next && |req;
-    assign go_we    = w_we;
-    assign go_addr  = w_addr;
-    assign go_wdata = w_wdata;
-    assign go_be    = w_be;
+    // Pack the fields so every bit uses the same selection logic.
+    localparam CW = AW + DW + DW/8 + 1;
+    wire [CW-1:0] cycle [0:N];
+    assign cycle[N] = {CW{1'b0}};
+    genvar i;
+    generate
+        for (i = 0; i < N; i = i + 1) begin : inputs
+            assign cycle[i] = {we[i], addr[i*AW +: AW], wdata[i*DW +: DW], be[i*(DW/8) +: DW/8]};
+        end
+        // A 6-input LUT handles three one-hot terms. A larger mux
+        // with up to eight inputs including idle fits a pair of LUTs
+        // and a dedicated mux. Use the tag there and reserve N for idle.
+        if (N > 3 && N < 8) begin : indexed
+            wire [2:0] sel = go ? {{(3-TW){1'b0}}, tag} : N[2:0];
+            assign {go_we, go_addr, go_wdata, go_be} = cycle[sel];
+        end else begin : one_hot
+            reg [CW-1:0] selected;
+            integer j;
+            always @(*) begin
+                selected = {CW{1'b0}};
+                for (j = 0; j < N; j = j + 1)
+                    selected = selected | ({CW{win[j]}} & cycle[j]);
+            end
+            assign {go_we, go_addr, go_wdata, go_be} = selected;
+        end
+    endgenerate
 
     always @(posedge clk)
         ack <= rst ? {N{1'b0}} : win;

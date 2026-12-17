@@ -34,20 +34,26 @@ module tmds_encoder #(
     endfunction
 
     // Stage 1: transition minimising
-    wire [3:0] n1d   = ones8(d);
-    wire       use_x = (n1d > 4) || (n1d == 4 && d[0] == 1'b0);
+    // The tie rule makes this a majority of the upper seven bits.
+    wire       use_x = (ones8({1'b0, d[7:1]}) >= 4'd4);
     wire [8:0] qm;
     assign qm[0] = d[0];
     genvar i;
     generate for (i = 1; i < 8; i = i + 1) begin : xm
-        assign qm[i] = use_x ? ~(qm[i-1] ^ d[i]) : (qm[i-1] ^ d[i]);
+        // Each XNOR adds an inversion. Even-length chains cancel it.
+        assign qm[i] = (^d[i:0]) ^ (use_x && (i % 2 != 0));
     end endgenerate
     assign qm[8] = ~use_x;
 
     // Stage 2: DC balance
     wire [3:0] n1 = ones8(qm[7:0]);
-    wire [3:0] n0 = 4'd8 - n1;
     reg  signed [4:0] cnt = 5'sd0;          // running disparity
+    wire invert = (cnt == 0 || n1 == 4) ? use_x : (cnt[4] == (n1 < 4));
+    // The disparity change is twice (ones in the transmitted word - 5).
+    // Inverting the low byte also sets bit 9, giving 9 - n1 ones
+    // before adding bit 8. The same count covers the balanced case.
+    wire [3:0] ones = invert ? 4'd9 - n1 : n1;
+    wire [3:0] delta = ones + {3'd0, qm[8]} - 4'd5;
 
     always @(posedge clk) begin
         if (mm == 2'd1) begin
@@ -64,16 +70,9 @@ module tmds_encoder #(
                 2'b10: q <= 10'b0101010100;
                 2'b11: q <= 10'b1010101011;
             endcase
-        end else if (cnt == 0 || n1 == n0) begin
-            q   <= {~qm[8], qm[8], qm[8] ? qm[7:0] : ~qm[7:0]};
-            cnt <= qm[8] ? cnt + $signed({1'b0, n1}) - $signed({1'b0, n0})
-                         : cnt + $signed({1'b0, n0}) - $signed({1'b0, n1});
-        end else if ((cnt > 0 && n1 > n0) || (cnt < 0 && n0 > n1)) begin
-            q   <= {1'b1, qm[8], ~qm[7:0]};
-            cnt <= cnt + $signed({3'd0, qm[8], 1'b0}) + $signed({1'b0, n0}) - $signed({1'b0, n1});
         end else begin
-            q   <= {1'b0, qm[8], qm[7:0]};
-            cnt <= cnt - $signed({3'd0, ~qm[8], 1'b0}) + $signed({1'b0, n1}) - $signed({1'b0, n0});
+            q   <= {invert, qm[8], qm[7:0] ^ {8{invert}}};
+            cnt <= cnt + $signed({delta, 1'b0});
         end
     end
 endmodule

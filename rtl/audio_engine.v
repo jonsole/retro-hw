@@ -102,7 +102,7 @@ module audio_engine #(
     wire [19:0]     q_step = {s_st2[sa], s_st1[sa], s_st0[sa]};
     wire [6:0]      q_vl   = s_vl[sa], q_vr = s_vr[sa];
     function [6:0] vclip(input [6:0] v);
-        vclip = (v > 7'd64) ? 7'd64 : v;
+        vclip = v[6] ? 7'd64 : v;
     endfunction
 
     // ================================================================ the blocks in play
@@ -140,16 +140,19 @@ module audio_engine #(
     reg  [BW-1:0]   a0, a1;                    // byte addresses of s0 and s1
     reg  [15:0]     frac;
     reg             d_v;                       // a word has come back
-    reg  [15:0]     d_r, d0, d1;
-    reg  signed [15:0] s0_r, smp;
+    reg  [15:0]     d_r, d0;
+    reg  signed [15:0] s0_r;
     reg  signed [16:0] ma, mb;                 // the multiplier's inputs
     reg  signed [33:0] mp;                     // ... and its product, a clock later
     // (the sums stay out of the multiplier's DSP block, or the tools build one for each)
     (* use_dsp = "no" *) reg signed [23:0] acc_l, acc_r;
     reg             pend;                      // a read is out: only then is a word back taken
     reg             i1ok;                      // the sample after this one is in the block
-    reg  [BW+15:0]  pn, pw;                    // the next position; and less the block's length
-    reg  [BW-1:0]   cl;                        // the block's length
+    reg  [BW+15:0]  pn;                        // next position
+    // A playing position is below the block length. Even with a
+    // fractional carry the 4.16 step advances at most 16 samples,
+    // so the whole part of the overshoot fits in four bits.
+    reg  [3:0]      pw;
     reg             pastr;                     // the next position is past the block's end
 
     wire            b16    = c_ctrl[0];
@@ -169,10 +172,12 @@ module audio_engine #(
     endfunction
 
     // Moving on: the sums are made in the clocks of the volume multiplies
-    // (pn and cl in E_L, pw and pastr in E_W3), and used in E_ADV
-    wire [BW+15:0]  pnext = pn;
-    wire            past  = pastr;
-    wire [BW+15:0]  pwrap = pw;
+    // (pn in E_L, pw and pastr in E_W3), and used in E_ADV.
+    // The block and channel stay fixed through E_W3. Use the borrow
+    // to test for wrap and keep the same fractional part either way.
+    wire [BW:0]     diff = {1'b0, pn[BW+15:16]} - {1'b0, p_len};
+    wire [BW-1:0]   overshoot = {{(BW-4){1'b0}}, pw};
+    wire [BW-1:0]   wrapped = (overshoot < q_len) ? overshoot : {BW{1'b0}};
 
     wire            take  = startp[ch] && !stop[ch];
     wire            last_ch = ({30'd0, ch} == NCH - 1);
@@ -194,13 +199,20 @@ module audio_engine #(
             mem_req <= 1'b0;  d_v <= 1'b0;  pend <= 1'b0;
             out_l <= 16'sd0;  out_r <= 16'sd0;
         end else begin
-            if (cnt != 16'd0) cnt <= cnt - 1'b1;
+            if (cnt != 16'd0 || es == E_IDLE)
+                cnt <= ((cnt == 16'd0) ? rate : cnt) - 1'b1;
 
             // (a read-back holds the engine for its clock, but not the start of
             // an output sample, which reads nothing: the period stays exact)
+            // Rotate both sums on each volume result. E_L adds to
+            // the left and brings the right to the adder. E_R adds to
+            // the right and restores the channel order before E_OUT.
+            if (!stall && (es == E_L || es == E_R)) begin
+                acc_l <= acc_r;
+                acc_r <= acc_l + mp[23:0];
+            end
             if (!stall || es == E_IDLE) case (es)
                 E_IDLE: if (cnt == 16'd0) begin
-                    cnt   <= rate - 1'b1;
                     acc_l <= 24'sd0;
                     acc_r <= 24'sd0;
                     ch    <= 2'd0;
@@ -245,7 +257,6 @@ module audio_engine #(
                 E_RD0: if (d_v) begin
                     d_v <= 1'b0;
                     d0  <= d_r;
-                    d1  <= d_r;
                     if (!near && a1[BW-1:1] != a0[BW-1:1]) begin
                         mem_req  <= 1'b1;  pend <= 1'b1;
                         mem_addr <= a1[BW-1:1];
@@ -255,17 +266,17 @@ module audio_engine #(
 
                 E_RD1: if (d_v) begin
                     d_v <= 1'b0;
-                    d1  <= d_r;
                     es  <= E_INT;
                 end
 
                 E_INT: begin : interp
                     reg signed [15:0] s0, s1;
                     s0   = pick(d0, a0[0], b16);
-                    s1   = pick(d1, a1[0], b16);
+                    // The latest return is the second word, or the
+                    // original word when both samples share an address.
+                    s1   = pick(d_r, a1[0], b16);
                     s0_r <= s0;
                     if (near) begin
-                        smp <= s0;
                         ma  <= {s0[15], s0};
                         mb  <= {10'd0, c_vl};
                         es  <= E_W2;
@@ -281,7 +292,6 @@ module audio_engine #(
                 E_MIX: begin : mix
                     reg signed [15:0] s;
                     s   = s0_r + mp[31:16];
-                    smp <= s;
                     ma  <= {s[15], s};
                     mb  <= {10'd0, c_vl};
                     es  <= E_W2;
@@ -290,36 +300,33 @@ module audio_engine #(
                 E_W2: es <= E_L;
 
                 E_L: begin
-                    acc_l <= acc_l + mp[23:0];
                     mb    <= {10'd0, c_vr};
                     pn    <= p_pos + {{(BW-4){1'b0}}, c_step};
-                    cl    <= p_len;
                     es    <= E_W3;
                 end
 
                 E_W3: begin
-                    pw    <= pn - {cl, 16'd0};
-                    pastr <= (pn[BW+15:16] >= cl);
+                    pw    <= diff[3:0];
+                    pastr <= !diff[BW];
                     es    <= E_R;
                 end
 
                 E_R: begin
-                    acc_r <= acc_r + mp[23:0];
                     es    <= E_ADV;
                 end
 
                 E_ADV: begin
-                    if (past && c_ctrl[2]) begin
+                    if (pastr && c_ctrl[2]) begin
                         on[ch] <= 1'b0;                             // a one-shot block is done
                         ev[ch] <= 1'b1;
-                    end else if (past) begin
+                    end else if (pastr) begin
                         b_lc[ch]  <= q_lc;                          // on into the next block
                         b_len[ch] <= q_len;
-                        pos[ch]   <= (pwrap[BW+15:16] < q_len) ? pwrap : {{BW{1'b0}}, pwrap[15:0]};
+                        pos[ch]   <= {wrapped, pn[15:0]};
                         ev[ch]    <= 1'b1;
                         if (q_len == {BW{1'b0}}) on[ch] <= 1'b0;
                     end else
-                        pos[ch] <= pnext;
+                        pos[ch] <= pn;
                     if (last_ch) es <= E_OUT;
                     else begin
                         ch <= ch + 1'b1;
