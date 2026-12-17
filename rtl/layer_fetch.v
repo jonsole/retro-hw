@@ -208,7 +208,7 @@ module layer_fetch #(
 
     // ---------------------------------------------------------------- line state
     reg  [11:0]   left [0:NL-1];               // groups still to start
-    reg  [11:0]   ngr  [0:NL-1];               // groups to fetch on this line
+    reg  [NL-1:0] first_group;                 // tile layers fetch entries alone first
     reg  [9:0]    rem  [0:NL-1];               // slots of the current group still to ask for
     reg  [NL-1:0] busy;                        // a group is on its way (until its last word arrives)
     reg  [NL-1:0] pv_adv;                      // the line's pointers move on after it
@@ -218,12 +218,10 @@ module layer_fetch #(
     // Tiles: copied at line_go
     reg  [NL-1:0] t_tile;
     reg  [1:0]    t_mw [0:NL-1];
-    reg  [6:0]    t_row [0:NL-1], ecol [0:NL-1];
+    reg  [6:0]    ecol [0:NL-1];
     reg  [2:0]    t_trow [0:NL-1];
-    reg  [PW-1:0] t_map [0:NL-1], t_pat [0:NL-1];
-    // Tiles: addresses worked out a clock ahead of use
-    reg  [PW-1:0] rowbase [0:NL-1], eaddr [0:NL-1];
-    reg  [PW-1:0] pn [0:ENN-1];
+    reg  [PW-1:0] rowbase [0:NL-1], t_pat [0:NL-1];
+    reg  [14:0]   pattern_offset [0:ENN-1];     // 9 tile bits, 3 row bits, up to 3 shift bits
 
     // The settings a group takes as it starts: registered a clock (rs_*),
     // and kept for the group (g_*). With DATWRITE the fetch enables, with
@@ -270,7 +268,7 @@ module layer_fetch #(
             else
                 en_l[n] = used_l[n];
             if ((TILES != 0) && t_tile[n]) begin
-                if (left[n] == ngr[n])
+                if (first_group[n])
                     gmask_l[n] = 10'b00_0000_0011;                   // the line's first: entries only
                 else
                     gmask_l[n] = {(lb_of(rs_dep[n]) == 2'd0) ? 8'h03 : used_r[n],
@@ -304,7 +302,13 @@ module layer_fetch #(
     wire          gstart  = (rem_p == 10'd0);                       // a new group
     wire [9:0]    gmask   = gstart ? gmask_l[pick] : rem_p;
     wire [3:0]    sl_n    = top(gmask);
-    wire [9:0]    rem_n   = gmask & ~(10'd1 << sl_n);
+    // A slot remains only when there is a higher one to issue first.
+    // Compute this alongside the priority encoder, without decoding sl_n.
+    wire [9:0]    rem_n;
+    assign rem_n[9] = 1'b0;
+    generate for (g = 0; g < 9; g = g + 1) begin : remaining
+        assign rem_n[g] = gmask[g] && (|gmask[9:g+1]);
+    end endgenerate
     wire [2:0]    pl_n    = sl_n[2:0] - 3'd2;                       // the data register (slots 9-2)
     wire          perpl   = (PLANAR != 0) && e_pl[pick];            // a pointer a plane
     wire [PIW-1:0] pi;                                               // the pointer the pick reads
@@ -325,9 +329,10 @@ module layer_fetch #(
     wire [1:0]    lbp     = e_lb[pick];
     wire [2:0]    kcol    = (lbp == 2'd0) ? 3'd1 : 3'd1 << (lbp - 1'b1);
     wire          pcol    = (pl_n < kcol);                           // 1: column 1 (the lower registers)
-    wire [2:0]    pbase   = pcol ? 3'd0 : kcol;
     wire          pflip   = ent[{pick, pcol}][13];
-    wire [2:0]    pj      = pflip ? pl_n - pbase : pbase + kcol - 3'd1 - pl_n;
+    // Each column occupies a power of two registers. Its low index
+    // bits run backwards unless the pattern is flipped.
+    wire [2:0]    pj      = (pflip ? pl_n : ~pl_n) & (kcol - 3'd1);
 
     // ---------------------------------------------------------------- A: start a fetch
     reg           phase;                        // 0: A, 1: B
@@ -373,14 +378,20 @@ module layer_fetch #(
     reg           nxt_fill, nxt_last, nxt_gen, nxt_flip, nxt_bsel;
     reg  [AW-1:0] nxt_addr;
     wire          b_abort = line_go || ptr_wr;
+    wire [11:0]   groups_after = left[a_pick] - 12'd1;
     wire          b_go    = !rst && phase && !b_abort && !(req && !ack && nxt_v)
                             && (!a_gstart || left[a_pick] != 12'd0);
     wire          a_tile  = (TILES != 0) && t_tile[a_pick];
     wire          a_ent   = (TILES != 0) && (a_slot < 4'd2);
-    wire [PW-1:0] pt_next;                                          // a_pt + 2 (the shared adder, below)
-    wire [PW-1:0] prow    = pn[{a_pick, a_col}];
-    wire [PW-1:0] b_addr  = !a_tile ? a_pt : a_ent ? eaddr[a_pick] : prow + {{(PW-4){1'b0}}, a_j, 1'b0};
-    wire          b_bsel  = prow[0];
+    // Map entries and pattern words share the base addition in B.
+    // Keep the word offset additive even if B stalls across a depth
+    // change. The largest possible offset is (4095 << 3) + 6.
+    wire [14:0]   row_off = pattern_offset[{a_pick, a_col}];
+    wire [14:0]   tile_off = a_ent ? {7'd0, ecol[a_pick], 1'b0} : row_off + {11'd0, a_j, 1'b0};
+    wire [PW-1:0] tile_base = a_ent ? rowbase[a_pick] : t_pat[a_pick];
+    wire [PW-1:0] tile_addr = tile_base + {{(PW-15){1'b0}}, tile_off};
+    wire [PW-1:0] b_addr = a_tile ? tile_addr : a_pt;
+    wire          b_bsel = tile_addr[0];
 
     // ---------------------------------------------------------------- line-end reset
     // uf: a word has been read from the pointer since its last reset or
@@ -405,12 +416,16 @@ module layer_fetch #(
     wire [PW-1:0] ad_d   = !c_v ? {{(PW-2){1'b0}}, 2'd2}
                          : cu_adv[c_l] ? {{(PW-16){c_mod[15]}}, c_mod[15:1], 1'b0} : {PW{1'b0}};
     wire [PW-1:0] ad_y   = wadd(ad_a, ad_d, wmask_of(wrap[4*ad_l +: 4]));
-    wire [PW-1:0] c_next = ad_y;
-    assign        pt_next = ad_y;
     wire          c2_go  = c_v && !ptr_wr;
     wire          c2_wr  = c2_go && uf[c_q];
     wire          c1_go  = cu_act && !ptr_wr && (!c_v || c2_go);
     wire          cu_last = ({{(32-PIW){1'b0}}, cu_q} == NPV - 32'd1);   // the last pointer there is
+
+    // B and C2 are mutually exclusive. A machine write aborts B and holds C2.
+    // The pointer and its used flag can share the same write index.
+    wire           ptr_step   = b_go && !a_tile;
+    wire           ptr_update = ptr_wr || c2_wr || ptr_step;
+    wire [PIW-1:0] ptr_index  = ptr_wr ? wi : c2_wr ? c_q : a_pi;
 
     always @(posedge clk) begin
         if (c1_go) begin
@@ -431,24 +446,15 @@ module layer_fetch #(
                 if (c1_go)      c_v <= 1'b1;
                 else if (c2_go) c_v <= 1'b0;
             end
-            if (b_go && !a_tile) uf[a_pi] <= 1'b1;                  // a word read (never in a line_go clock)
-            if (c2_wr)           uf[c_q]  <= 1'b0;                  // reset
-            if (ptr_wr)          uf[wi]   <= 1'b0;                  // written
+            if (ptr_update) uf[ptr_index] <= ptr_step;
         end
     end
 
-    // The pointer: a write from the machine wins over the fetch's own moves
-    // and sets the line start too. A tile layer leaves its pointer alone.
+    // Only a machine write or a line reset changes the saved start.
+    wire [PW-1:0] ptr_value = ptr_wr ? {ptr_wdata[PW-1:1], 1'b0} : ad_y;
     always @(posedge clk) begin
-        if (ptr_wr) begin
-            pt[wi]  <= {ptr_wdata[PW-1:1], 1'b0};
-            svm[wi] <= {ptr_wdata[PW-1:1], 1'b0};
-        end else if (c2_wr) begin
-            pt[c_q]  <= c_next;
-            svm[c_q] <= c_next;
-        end else if (b_go && !a_tile) begin
-            pt[a_pi] <= pt_next;
-        end
+        if (ptr_update)      pt[ptr_index]  <= ptr_value;
+        if (ptr_wr || c2_wr) svm[ptr_index] <= ptr_value;
     end
 
     // Deadline comparisons, wants and the fetch enables: registered a clock
@@ -470,22 +476,25 @@ module layer_fetch #(
         else if (b_go || b_abort) phase <= 1'b0;
     end
 
-    // Tiles: the map row's address, the next entry's, and each column's pattern row
+    // A tile has eight rows. Concatenate the tile number and the
+    // (possibly reversed) row before scaling by the bytes per row.
     always @(posedge clk) begin : tileaddr
         integer m, c;
-        reg [2:0]    tr;
-        reg [3:0]    sh;
-        for (m = 0; m < NL; m = m + 1) begin
-            sh = 4'd6 + ((t_mw[m] == 2'd3) ? 4'd2 : {2'd0, t_mw[m]});
-            rowbase[m] <= t_map[m] + ({{(PW-7){1'b0}}, t_row[m]} << sh);
-            eaddr[m]   <= rowbase[m] + {{(PW-8){1'b0}}, ecol[m], 1'b0};
+        reg [2:0] tr;
+        for (m = 0; m < NL; m = m + 1)
             for (c = 0; c < 2; c = c + 1) begin
-                tr = ent[2*m + c][14] ? ~t_trow[m] : t_trow[m];                        // YFLIP
-                pn[2*m + c] <= t_pat[m] + ({{(PW-9){1'b0}}, ent[2*m + c][8:0]} << (3'd3 + {1'b0, e_lb[m]}))
-                                        + ({{(PW-3){1'b0}}, tr} << e_lb[m]);
+                tr = ent[2*m + c][14] ? ~t_trow[m] : t_trow[m];
+                pattern_offset[2*m + c] <= {3'd0, ent[2*m + c][8:0], tr} << e_lb[m];
             end
-        end
     end
+
+    function [PW-1:0] map_row(input [PW-1:0] base, input [6:0] row, input [1:0] width);
+        reg [3:0] sh;
+        begin
+            sh = 4'd6 + ((width == 2'd3) ? 4'd2 : {2'd0, width});
+            map_row = base + ({{(PW-7){1'b0}}, row} << sh);
+        end
+    endfunction
 
     // ---------------------------------------------------------------- the request, and the data back
     // Reads on their way: layer, slot, completes the group, the group's last
@@ -585,8 +594,9 @@ module layer_fetch #(
             pv_adv <= {NL{1'b0}};
             t_tile <= {NL{1'b0}};
             first_take <= {NL{1'b0}};
+            first_group <= {NL{1'b0}};
             for (n = 0; n < NL; n = n + 1) begin
-                left[n] <= 12'd0;  ngr[n] <= 12'd0;  rem[n] <= 10'd0;  dl[n] <= DL_NONE;
+                left[n] <= 12'd0;  rem[n] <= 10'd0;  dl[n] <= DL_NONE;
                 at[n]   <= 10'd0;
             end
             for (n = 0; n < 8*NL; n = n + 1) dr[n] <= 16'd0;
@@ -607,20 +617,18 @@ module layer_fetch #(
                 for (n = 0; n < NL; n = n + 1) begin
                     if (enable && act[n] && ngroups[12*n +: 12] != 12'd0 && en_l[n] != 8'd0) begin
                         left[n] <= ngroups[12*n +: 12] + {11'd0, (TILES != 0) && tile[n]};
-                        ngr[n]  <= ngroups[12*n +: 12] + {11'd0, (TILES != 0) && tile[n]};
                     end else begin
                         left[n] <= 12'd0;
-                        ngr[n]  <= 12'd0;
                     end
                     rem[n]    <= 10'd0;
                     dl[n]     <= DL_NONE;                              // no deadline until the first in-window take
                     first_take[n] <= 1'b1;
+                    first_group[n] <= 1'b1;
                     fill_t[n] <= take_s2[n];                           // empty: last line's spare group is dropped
                     t_mw[n]   <= mapw[2*n +: 2];
-                    t_row[n]  <= ty[10*n + 3 +: 7];
                     t_trow[n] <= ty[10*n +: 3];
                     ecol[n]   <= tcol[7*n +: 7];
-                    t_map[n]  <= mappt[PW*n +: PW];
+                    rowbase[n] <= map_row(mappt[PW*n +: PW], ty[10*n + 3 +: 7], mapw[2*n +: 2]);
                     t_pat[n]  <= patpt[PW*n +: PW];
                 end
                 t_tile <= tile & {NL{TILES != 0}};
@@ -662,7 +670,8 @@ module layer_fetch #(
                     last      <= a_pick;
                     rem[a_pick] <= a_rem_n;
                     if (a_gstart) begin
-                        left[a_pick]   <= left[a_pick] - 1'b1;
+                        first_group[a_pick] <= 1'b0;
+                        left[a_pick] <= groups_after;
                         busy[a_pick]   <= 1'b1;
                         if (a_tile && !a_ent)                                        // the group's PAL and PRI
                             at[a_pick] <= {ent[{a_pick, 1'b1}][15], ent[{a_pick, 1'b1}][12:9],

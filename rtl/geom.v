@@ -104,13 +104,16 @@ module geom #(
     reg           dv_neg;
     wire [33:0]   mp_abs = acc[33] ? -acc : acc;
     wire [17:0]   dv_t   = {dv_r, dv_q[31]} - {2'b00, vz};
-    wire [33:0]   dv_mag = {2'b00, dv_q} + {33'd0, (dv_r != 17'd0)};
-    wire signed [33:0] dv_res = dv_neg ? -$signed(dv_mag) : $signed({2'b00, dv_q});
-    // A screen coordinate: the centre plus the offset, limited to +-32767
-    reg  signed [33:0] dq;                                                        // the quotient, registered
-    wire signed [34:0] s_per = {{19{vw[15]}}, vw} + {dq[33], dq};                 // (vw: cx or cy)
-    wire signed [15:0] v_o   = (vi == 4'd13) ? vx : vy;
-    wire signed [34:0] s_ort = {{19{vw[15]}}, vw} + {{19{v_o[15]}}, v_o};
+    // Negative quotients round down: complement for a nonzero
+    // remainder, otherwise complement and add one.
+    wire [33:0]   dv_bits = {2'b00, dv_q} ^ {34{dv_neg}};
+    wire signed [33:0] dv_res = dv_bits + {33'd0, dv_neg && dv_r == 17'd0};
+
+    // Both projections use the same centre adder and screen clamp.
+    reg  signed [33:0] dq;                       // the quotient, registered
+    wire signed [15:0] v_o = (vi == 4'd13) ? vx : vy;
+    wire signed [33:0] offset = (st == S_DF) ? dq : {{18{v_o[15]}}, v_o};
+    wire signed [34:0] screen = {{19{vw[15]}}, vw} + {offset[33], offset};
     function signed [15:0] satp(input signed [34:0] v);
         satp = (v > 35'sd32767) ? 16'sh7FFF : (v < -35'sd32767) ? 16'sh8001 : v[15:0];
     endfunction
@@ -251,8 +254,8 @@ module geom #(
             end
             S_D0: begin
                 if (!job_persp) begin
-                    if (vi == 4'd13) begin sx <= satp(s_ort);  vi <= 4'd14; end
-                    else             begin sy <= satp(s_ort);  ri <= 2'd0;  st <= S_W; end
+                    if (vi == 4'd13) begin sx <= satp(screen);  vi <= 4'd14; end
+                    else             begin sy <= satp(screen);  ri <= 2'd0;  st <= S_W; end
                 end else begin
                     ma <= ydiv ? {vy[15], vy} : {vx[15], vx};  mb <= {1'b0, vw};     // (vw: d, unsigned)
                     st <= S_D1;
@@ -283,8 +286,8 @@ module geom #(
                 st <= S_DF;
             end
             S_DF: begin                                                  // ... plus the centre, limited
-                if (!ydiv) begin sx <= satp(s_per);  ydiv <= 1'b1;  vi <= 4'd12;  st <= S_D0; end
-                else       begin sy <= satp(s_per);  ri <= 2'd0;  st <= S_W; end
+                if (!ydiv) begin sx <= satp(screen);  ydiv <= 1'b1;  vi <= 4'd12;  st <= S_D0; end
+                else       begin sy <= satp(screen);  ri <= 2'd0;  st <= S_W; end
             end
 
             // The result's three words

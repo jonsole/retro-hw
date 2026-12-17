@@ -142,7 +142,7 @@ module raster #(
     wire [15:0]   d_w  = (minterm(mt, {16{sp_a}}, colour(job_value, lb), creg) & m) | (creg & ~m);
 
     // ---------------------------------------------------------------- LINE
-    reg  signed [16:0] lx, ly;                  // the pixel being stepped
+    reg  signed [16:0] lx;                      // current line pixel (y is cy)
     reg  [16:0]   l_major, l_minor, l_left;     // lengths, and steps still to make after this pixel
     reg  signed [17:0] l_err;
     reg           l_xmaj, l_sxn, l_syn;         // x is the longer axis; x, y step down
@@ -164,25 +164,28 @@ module raster #(
     reg  signed [15:0] ax, ay, bx, by, cx, cyy;  // the points, sorted into top, middle, bottom
     reg  [1:0]    srt;
     reg  [1:0]    dvn;                           // which slope: 0 top-bottom, 1 top-middle, 2 middle-bottom
-    reg  signed [33:0] s_l, s_1, s_2, xl, xs, ss;
+    reg  signed [33:0] s_l, s_2, xl, xs, ss;
     // The divider: |dx| x 65536 / dy, 33 quotient bits, then the sign with rounding down
     reg  [32:0]   dv_q;
     reg  [17:0]   dv_r;
     reg  [16:0]   dv_d;
     reg  [5:0]    dv_i;
     reg           dv_neg;
-    wire signed [16:0] e_dx = (dvn == 2'd0) ? {cx[15], cx} - {ax[15], ax}
-                            : (dvn == 2'd1) ? {bx[15], bx} - {ax[15], ax} : {cx[15], cx} - {bx[15], bx};
-    wire signed [16:0] e_dy = (dvn == 2'd0) ? {cyy[15], cyy} - {ay[15], ay}
-                            : (dvn == 2'd1) ? {by[15], by} - {ay[15], ay} : {cyy[15], cyy} - {by[15], by};
+    // Select the two endpoints before subtracting, one edge per divide.
+    wire signed [15:0] hi_x = dvn == 2'd1 ? bx : cx;
+    wire signed [15:0] lo_x = dvn <= 2'd1 ? ax : bx;
+    wire signed [16:0] e_dx = {hi_x[15], hi_x} - {lo_x[15], lo_x};
+    wire signed [15:0] hi_y = dvn == 2'd1 ? by : cyy;
+    wire signed [15:0] lo_y = dvn <= 2'd1 ? ay : by;
+    wire signed [16:0] e_dy = {hi_y[15], hi_y} - {lo_y[15], lo_y};
     wire [16:0]   e_adx = e_dx[16] ? -e_dx : e_dx;
     wire [18:0]   dv_t  = {dv_r, dv_q[32]} - {2'b00, dv_d};
-    wire [33:0]   dv_mag = {1'b0, dv_q} + {33'd0, (dv_r != 18'd0)};      // rounded up, for a negative slope
-    wire signed [33:0] dv_res = dv_neg ? -$signed(dv_mag) : $signed({1'b0, dv_q});
+    // For a negative slope, floor(-q - fraction) is ~q when there
+    // is a remainder, and ~q + 1 for an exact division.
+    wire [33:0]   dv_bits = {1'b0, dv_q} ^ {34{dv_neg}};
+    wire signed [33:0] dv_res = dv_bits + {33'd0, dv_neg && dv_r == 18'd0};
     // A row's span, over three clocks (one was too long a path at 100 MHz):
     // each edge's ceiling; the smaller and larger, cut to the window; the count
-    wire signed [33:0] c_l   = xl + 34'sh0_0000_FFFF;
-    wire signed [33:0] c_s   = xs + 34'sh0_0000_FFFF;
     reg  signed [17:0] r_cl, r_cs;                                       // ceil(xl), ceil(xs)
     wire signed [17:0] t_l   = (r_cl < r_cs) ? r_cl : r_cs;               // the span's first pixel
     wire signed [17:0] t_r   = (r_cl < r_cs) ? r_cs : r_cl;               // ... and one past its last
@@ -208,6 +211,12 @@ module raster #(
         end
     endtask
 
+    // Share the row adder. Subtract for the sign bit of the initial
+    // multiply and for descending lines. Triangles always step forward.
+    wire [AW:0]   row_delta = (st == S_MUL) ? mul_s : sx_d;
+    wire          row_sub = (st == S_MUL) ? (mul_i == 5'd15) : (st != S_TN && l_syn);
+    wire [AW:0]   row_next = rowb + (row_delta ^ {(AW+1){row_sub}}) + {{AW{1'b0}}, row_sub};
+
     // LINE: on to the next pixel (or the end)
     task line_step;
         begin
@@ -215,15 +224,13 @@ module raster #(
             else begin
                 l_left <= l_left - 1'b1;
                 l_pat  <= {l_pat[14:0], l_pat[15]};
-                if (l_e1[17]) begin                               // the shorter axis steps too
-                    l_err <= l_e1 + {1'b0, l_major};
-                    if (l_xmaj) begin ly <= l_syn ? ly - 1'b1 : ly + 1'b1;  cy <= l_syn ? cy - 1'b1 : cy + 1'b1;
-                                      rowb <= l_syn ? rowb - sx_d : rowb + sx_d; end
-                    else              lx <= l_sxn ? lx - 1'b1 : lx + 1'b1;
-                end else l_err <= l_e1;
-                if (l_xmaj) lx <= l_sxn ? lx - 1'b1 : lx + 1'b1;
-                else begin        ly <= l_syn ? ly - 1'b1 : ly + 1'b1;  cy <= l_syn ? cy - 1'b1 : cy + 1'b1;
-                                  rowb <= l_syn ? rowb - sx_d : rowb + sx_d; end
+                // Always step the major axis. A borrow steps the minor axis too.
+                l_err <= l_e1[17] ? l_e1 + {1'b0, l_major} : l_e1;
+                if (l_xmaj || l_e1[17]) lx <= lx + {{16{l_sxn}}, 1'b1};
+                if (!l_xmaj || l_e1[17]) begin
+                    cy   <= cy + {{15{l_syn}}, 1'b1};
+                    rowb <= row_next;
+                end
                 st <= S_LP;
             end
         end
@@ -289,7 +296,7 @@ module raster #(
                     srt <= 2'd0;  st <= S_SRT;
                 end else if (l_beyond) st <= S_END;
                 else begin
-                    lx <= {jx0[15], jx0};  ly <= {jy0[15], jy0};  cy <= jy0;
+                    lx <= {jx0[15], jx0};  cy <= jy0;
                     l_xmaj  <= (adx >= ady);
                     l_major <= (adx >= ady) ? adx : ady;
                     l_minor <= (adx >= ady) ? ady : adx;
@@ -304,7 +311,7 @@ module raster #(
 
             // rowb = daddr + y x stride, a bit of y a clock (y is signed)
             S_MUL: begin
-                if (mul_y[0]) rowb <= (mul_i == 5'd15) ? rowb - mul_s : rowb + mul_s;
+                if (mul_y[0]) rowb <= row_next;
                 mul_s <= mul_s << 1;  mul_y <= mul_y >> 1;  mul_i <= mul_i + 1'b1;
                 if (mul_i == 5'd15) st <= sp_ret;
             end
@@ -345,7 +352,7 @@ module raster #(
             S_DVE: if (TRI != 0) begin
                 case (dvn)
                     2'd0:    s_l <= dv_res;
-                    2'd1:    s_1 <= dv_res;
+                    2'd1:    ss  <= dv_res;     // first short edge, unless the top is flat
                     default: s_2 <= dv_res;
                 endcase
                 dvn <= dvn + 1'b1;
@@ -355,13 +362,14 @@ module raster #(
                     xl   <= {{2{ax[15]}}, ax, 16'd0};
                     // the short edge the first row is on
                     xs   <= (by > ay) ? {{2{ax[15]}}, ax, 16'd0} : {{2{bx[15]}}, bx, 16'd0};
-                    ss   <= (by > ay) ? s_1 : dv_res;                 // (dv_res is the third slope, s_2)
+                    if (by == ay) ss <= dv_res;
                     sp_ret <= S_TR;  st <= S_MUL;
                 end else st <= S_DV0;
             end
             // ... and its rows
             S_TR: if (TRI != 0) begin
-                r_cl <= c_l[33:16];  r_cs <= c_s[33:16];
+                r_cl <= xl[33:16] + {17'd0, |xl[15:0]};
+                r_cs <= xs[33:16] + {17'd0, |xs[15:0]};
                 if (stop_p) finish(1'b0);
                 else if (cy == cyy) st <= S_END;
                 else st <= S_TR2;
@@ -380,7 +388,7 @@ module raster #(
                 if (cy + 16'sd1 == by && by != ay) begin xs <= {{2{bx[15]}}, bx, 16'd0};  ss <= s_2; end   // the middle point's row
                 else xs <= xs + ss;
                 cy   <= cy + 16'sd1;
-                rowb <= rowb + sx_d;
+                rowb <= row_next;
                 st   <= S_TR;
             end
 

@@ -166,7 +166,7 @@ module sprite_fetch #(
     // the end of each line (upd), so they are the next line's settings.
     reg  [9:0]  hs_t [0:7], xe_t [0:7];        // the window across, on the line's timeline t
     reg  [10:0] ve_c [0:7];
-    reg  signed [3:0] wsh [0:7];               // log2 of screen pixels per word, rounded down (for the deadlines)
+    reg  [3:0]  wsh [0:7];                     // deadline shift, biased by 4
     reg  [11:0] wf [0:7], wv [0:7];            // words per image line; per shown line
     reg  [2:0]  cs = 3'd0;
     assign set_sel = cs + 3'd1;                // one ahead: the settings are registered below
@@ -185,18 +185,38 @@ module sprite_fetch #(
     // its window; 2 multiplies the widths by XSTEP; 3 works out the word
     // counts (sprite c3). Stage 3 writes for the same visits as stage 1.
     reg  [2:0]  c2, c3;
-    reg  [12:0] wfull2, wshow2;
+    reg  [10:0] wfull2, wshow2;
     reg  [15:0] xs2;
     reg  [1:0]  bpp2, bpp3;
-    reg  [28:0] pf3, ps3;              // widths x XSTEP
-    // log2 of 2048 / XSTEP, rounded down (bigger across: positive)
-    function signed [3:0] mag(input [15:0] s);
-        integer b, top, m;
+    reg  [26:0] pf3, ps3;                      // 11-bit widths x 16-bit XSTEP
+
+    // Each word holds a whole number of pixels. Round up once, after
+    // scaling the width to bits, keeping the low 11 bits as a sticky bit.
+    function [11:0] words(input [26:0] product, input [1:0] bpp);
+        reg [1:0] lb;
+        reg [18:0] bits;
+        reg [15:0] rounded;
         begin
-            top = 7;
-            for (b = 7; b <= 15; b = b + 1) if (s[b]) top = b;
-            m   = (((s & (s - 1'b1)) == 16'd0) ? 11 : 10) - top;    // a power of two exactly, or between
-            mag = m[3:0];
+            lb = bpp + 2'd1;                    // log2(bits/pixel), wraps for code 3
+            bits = {3'd0, product[26:11]} << lb;
+            rounded = {1'b0, bits[18:4]} + {15'd0, |{bits[3:0], product[10:0]}};
+            words = (|rounded[15:12]) ? 12'hFFF : rounded[11:0];
+        end
+    endfunction
+
+    // Deadline shifter count: floor(log2(2048 / XSTEP)) + 3 - bpp + 4.
+    // XSTEP is clamped to 128..32768. Taking the highest set bit of
+    // XSTEP - 1 handles exact powers of two without a separate test.
+    function [3:0] word_shift(input [15:0] step, input [1:0] bpp);
+        integer b;
+        reg [15:0] below;
+        reg [3:0] scale;
+        begin
+            below = step - 16'd1;
+            scale = 4'd11;                       // top bit 6 when step is 128
+            for (b = 1; b <= 8; b = b + 1)
+                if (below[b+6]) scale = 4'd11 - b[3:0];
+            word_shift = scale - {2'b00, bpp};
         end
     endfunction
     always @(posedge clk) begin : sizes
@@ -204,8 +224,6 @@ module sprite_fetch #(
         reg [10:0] vs, ve, vec;
         reg [1:0]  bpp;
         reg [15:0] xs;
-        reg [17:0] srcf, srcs;
-        reg [20:0] bf, bs;
         // stage 1 (on the registered settings of sprite cs)
         hs = i_hstart; he = i_hstop; vs = i_vstart; ve = i_vstop;
         bpp = i_bpp;
@@ -223,11 +241,11 @@ module sprite_fetch #(
             r_ys[cs]    <= lim(i_ystep);
             hs_t[cs]    <= hsc[9:0];
             xe_t[cs]    <= xec[9:0];
-            wsh[cs]     <= $signed({2'b00, 2'd3 - bpp}) + mag(xs);
+            wsh[cs]     <= word_shift(xs, bpp);
             ve_c[cs]    <= vec;
         end
-        wfull2 <= (he > hs) ? {2'd0, he - hs} : 13'd0;
-        wshow2 <= {2'd0, xec - hsc};
+        wfull2 <= (he > hs) ? he - hs : 11'd0;
+        wshow2 <= xec - hsc;
         xs2    <= xs;
         bpp2   <= bpp;
         c2     <= cs;
@@ -237,15 +255,10 @@ module sprite_fetch #(
         ps3  <= wshow2 * xs2;
         bpp3 <= bpp2;
         c3   <= c2;
-        // stage 3: source pixels = ceil(width x XSTEP / 2048), then words
-        /* verilator lint_off WIDTHTRUNC */ srcf  = (pf3 + 29'd2047) >> 11; /* verilator lint_on WIDTHTRUNC */
-        /* verilator lint_off WIDTHTRUNC */ srcs  = (ps3 + 29'd2047) >> 11; /* verilator lint_on WIDTHTRUNC */
-        bf    = ({3'd0, srcf} << (bpp3 + 1'b1)) + 21'd15;
-        bs    = ({3'd0, srcs} << (bpp3 + 1'b1)) + 21'd15;
+        // stage 3: words per full and visible line
         if (upd_d[1]) begin
-            wf[c3]  <= (bf[20:4] > 17'd4095) ? 12'd4095 : bf[15:4];
-            // (the shown width is never more than the window's, so wv <= wf)
-            wv[c3]  <= (srcs == 18'd0) ? 12'd0 : (bs[20:4] > 17'd4095) ? 12'd4095 : bs[15:4];
+            wf[c3] <= words(pf3, bpp3);
+            wv[c3] <= words(ps3, bpp3);
         end
     end
 
@@ -270,7 +283,7 @@ module sprite_fetch #(
     (* ASYNC_REG = "TRUE" *) reg [5:0] rp_s2 [0:7];
     reg  [5:0]  rp_s3 [0:7];
     reg  [5:0]  wpg [0:7];                     // the write pointers, Gray-coded, registered before they cross
-    reg  [3:0]  infl [0:7];                    // reads on their way
+    reg  [2:0]  infl [0:7];                    // up to four reads on their way
     reg  [5:0]  rpb [0:7];                     // the read pointers, binary (registered: a clock old, for timing)
     wire [5:0]  cnt [0:7];                     // words in the FIFO
     wire [6:0]  fill [0:7];                    // ... and on their way
@@ -290,7 +303,8 @@ module sprite_fetch #(
     reg  [7:0]  pend;                          // has shown a line since it started or its line start was written
     reg  [7:0]  line_act;                      // shows on this line
     reg  [7:0]  alive;                         // this line's words still to fetch
-    reg  [7:0]  epoch, flushing;
+    reg  [7:0]  flushing;
+    wire [7:0]  epoch = flush_t;               // both toggle on exactly the same restarts
     assign p_act = line_act;
     (* ASYNC_REG = "TRUE" *) reg [7:0] fa_s1;
     reg  [7:0]  fa_s2;
@@ -422,7 +436,7 @@ module sprite_fetch #(
         assign wp_g[6*g +: 6] = wpg[g];
         always @(posedge clk) if (rp_s2[g] == rp_s3[g]) rpb[g] <= rp_s2[g];
         assign cnt[g]  = wp[g] - rpb[g];
-        assign fill[g] = {1'b0, cnt[g]} + {3'd0, infl[g]};
+        assign fill[g] = {1'b0, cnt[g]} + {4'd0, infl[g]};
     end endgenerate
 
     // ================================================================ deadlines
@@ -443,35 +457,34 @@ module sprite_fetch #(
     end
     wire [2:0]  rr = cs;
     reg  [2:0]  d1_rr, d2_rr, d3_rr;
-    reg  [13:0] d1_dpx, d2_tot;
+    reg  [10:0] d1_dpx;
+    reg  [13:0] d2_tot;
     reg  [6:0]  d1_w;
-    reg  signed [3:0] d1_wsh;
+    reg  [3:0]  d1_wsh;
     reg  [6:0]  d3_dl;
     always @(posedge clk) begin : dcalc
         reg [13:0] wpx;
         reg [17:0] wp18;
-        reg [4:0]  wsa;
         reg [11:0] c7;
         // 1: the pixels until the sprite's span (0 if the beam is in it)
         if (bt < xe_t[rr])
-            d1_dpx <= (bt < hs_t[rr]) ? {4'b0, hs_t[rr] - bt} : 14'd0;
+            d1_dpx <= (bt < hs_t[rr]) ? {1'b0, hs_t[rr] - bt} : 11'd0;
         else
-            d1_dpx <= {4'b0, btr} + {4'b0, hs_t[rr]};
+            d1_dpx <= {1'b0, btr} + {1'b0, hs_t[rr]};
         d1_w   <= fill[rr];
         d1_wsh <= wsh[rr];
         d1_rr  <= rr;
         // 2: the pixels the words last: words x screen pixels per word (a
         // power of two, rounded down: a shrunk sprite's words may last less
         // than a pixel), and the total
-        // one left shift, by wsh + 4 (0 to 11), then /16: cheaper than a
-        // shifter for each direction, and the same for every wsh (-4 to 7)
-        wsa = {d1_wsh[3], d1_wsh} + 5'd4;
-        wp18 = {11'd0, d1_w} << wsa;
+        // The stored shift is biased by 4, so divide by 16 afterwards.
+        wp18 = {11'd0, d1_w} << d1_wsh;
         wpx = wp18[17:4];
-        d2_tot <= d1_dpx + wpx;
+        d2_tot <= {3'd0, d1_dpx} + wpx;
         d2_rr  <= d1_rr;
         // 3: x 3.5 / 8 (a pixel is 3.7 clocks: on the safe side), less 2 units
-        /* verilator lint_off WIDTHTRUNC */ c7 = {d2_tot[8:0], 3'b000} - {1'b0, d2_tot}; /* verilator lint_on WIDTHTRUNC */
+        // Only totals below 292 need the product.
+        c7 = {d2_tot[8:0], 3'b000} - {3'd0, d2_tot[8:0]};
         d3_dl <= (d2_tot >= 14'd292) ? 7'h7F : (c7[11:4] < 8'd2) ? 7'd0 : c7[10:4] - 7'd2;
         d3_rr <= d2_rr;
     end
@@ -515,13 +528,13 @@ module sprite_fetch #(
             coll     <= 32'd0;
             mem_req  <= 1'b0;
             q_h <= 2'd0; q_t <= 2'd0;
-            epoch <= 8'd0; flushing <= 8'd0; alive <= 8'd0;
+            flushing <= 8'd0; alive <= 8'd0;
             run <= 8'd0; pend <= 8'd0; line_act <= 8'd0;
             flush_t <= 8'd0;
             pk_v <= 1'b0;
             ba <= 4'd8; b_v <= 1'b0; cv <= 1'b0;
             for (i = 0; i < 8; i = i + 1) begin
-                wp[i] <= 6'd0; infl[i] <= 4'd0;
+                wp[i] <= 6'd0; infl[i] <= 3'd0;
                 dl[i] <= 7'h7F;
             end
         end else begin
@@ -535,9 +548,11 @@ module sprite_fetch #(
             end
             for (i = 0; i < 8; i = i + 1)
                 if (dma_wr[i] || man_wr[i]) wp[i] <= wp[i] + 1'b1;
+            // Opposite events for one sprite cancel. Otherwise step
+            // up on an issue or down on a return with a single adder.
             for (i = 0; i < 8; i = i + 1)
-                infl[i] <= infl[i] + ((issue && pk == i) ? 4'd1 : 4'd0)
-                                   - ((mem_rvalid && q_s[q_h] == i) ? 4'd1 : 4'd0);
+                if ((issue && pk == i) != (mem_rvalid && q_s[q_h] == i))
+                    infl[i] <= infl[i] + ((issue && pk == i) ? 3'd1 : -3'd1);
 
             // ---- ask for the next word
             if (issue) begin
@@ -575,7 +590,6 @@ module sprite_fetch #(
             // ---- starting and stopping: empty the FIFO (after the writes above, so they win)
             for (i = 0; i < 8; i = i + 1)
                 if (restart[i]) begin
-                    epoch[i]    <= ~epoch[i];
                     flushing[i] <= 1'b1;
                     flush_t[i]  <= ~flush_t[i];
                     wp[i]       <= 6'd0;

@@ -299,9 +299,9 @@ module fm_synth #(
     reg  [1:0]   c_shape;
     reg          c_filt, c_drv;
     reg  [3:0]   hch;                      // whose distortion: a channel's, or the amp's left (8) or right
-    reg  [4:0]   rp [0:15];                // where each one's distortion is in its rings
+    reg  [4:0]   rp [0:9];                // where each one's distortion is in its rings
 `ifndef SYNTHESIS
-    initial for (k = 0; k < 16; k = k + 1) rp[k] = 5'd0;
+    initial for (k = 0; k < 10; k = k + 1) rp[k] = 5'd0;
 `endif
     // the amp
     reg          side, bqk;                // right; the second biquad
@@ -354,8 +354,8 @@ module fm_synth #(
     // one adder for the level and its step up, or the level less its share
     wire         e_add = (e_s == ST_A);
     reg  [23:0]  e_att;                    // its attack's step (kept from the constants, for the timing)
-    wire [24:0]  e_b   = e_add ? {1'b0, e_att} : {1'b0, e_d};
-    wire [24:0]  e_sum = e_add ? {1'b0, e_lv} + e_b : {1'b0, e_lv} - e_b;
+    wire [24:0]  e_b   = e_add ? {1'b0, e_att} : ~{1'b0, e_d};
+    wire [24:0]  e_sum = {1'b0, e_lv} + e_b + {24'd0, !e_add};
     reg  [23:0]  e_new;
     reg  [1:0]   e_sn;
     always @* begin
@@ -454,23 +454,28 @@ module fm_synth #(
         default: w_sel = w_sin;
     endcase
 
-    // A channel's distortion keeps three rings in one RAM, {channel, ring,
-    // place}: its last 30 inputs, its last 30 shaped second samples, and 15
-    // shaped first samples. Two places are read at once, to be added
-    reg  [21:0]  hs [0:2047];
+    // Each distortion has three rings, for the last 30 inputs, 30 shaped
+    // second samples and 15 shaped first samples. Give each a 32-word bank.
+    // Channels 0..7 use banks {channel, 0..2}. The two amp sides (8, 9)
+    // use six of the spare banks with low bits 11. Both ports read together.
+    function [4:0] hist_bank(input [3:0] ch, input [1:0] ring_id);
+        hist_bank = ch[3] ? {ch[0], ring_id, 2'b11} : {ch[2:0], ring_id};
+    endfunction
+    reg  [21:0]  hs [0:1023];
     reg  [21:0]  hs_qa, hs_qb;
-    reg  [10:0]  hs_wa;
+    reg  [9:0]   hs_wa;
     reg          hs_we;
     wire [4:0]   rp_q  = rp[hch];
     wire [4:0]   rp_fw = rp_q - {1'b0, u_hj};
     wire [4:0]   rp_bk = rp_q - 5'd29 + {1'b0, u_hj};
     wire [3:0]   rp_md = rp_q[3:0] - 4'd14;
-    wire [10:0]  hs_aa = u_hm ? {hch, 2'd2, 1'b0, rp_md} : {hch, u_hk, rp_fw};
-    wire [10:0]  hs_ab = {hch, u_hk, rp_bk};
-    wire [10:0]  hs_pa = hs_we ? hs_wa : hs_aa;
-    wire [10:0]  hwa0  = {hch, u_hk, u_hm ? {1'b0, rp_q[3:0]} : rp_q};
+    wire [4:0]   bank  = hist_bank(hch, u_hk);
+    wire [9:0]   hs_aa = u_hm ? {hist_bank(hch, 2'd2), 1'b0, rp_md} : {bank, rp_fw};
+    wire [9:0]   hs_ab = {bank, rp_bk};
+    wire [9:0]   hs_pa = hs_we ? hs_wa : hs_aa;
+    wire [9:0]   hwa0  = {bank, u_hm ? {1'b0, rp_q[3:0]} : rp_q};
 `ifndef SYNTHESIS
-    initial for (k = 0; k < 2048; k = k + 1) hs[k] = 22'd0;
+    initial for (k = 0; k < 1024; k = k + 1) hs[k] = 22'd0;
 `endif
     wire signed [22:0] h_pre = {hs_qa[21], hs_qa} + {hs_qb[21], hs_qb};
 
@@ -496,11 +501,13 @@ module fm_synth #(
     reg  [25:0]  f_q, f_n;
     reg  [3:0]   f_cnt;
     wire [27:0]  f_t1  = {f_rem[26:0], f_n[25]};
-    wire         f_g1  = (f_t1 >= {1'b0, fd});
-    wire [27:0]  f_r1  = f_g1 ? f_t1 - {1'b0, fd} : f_t1;
+    wire [28:0]  f_sub1 = {1'b0, f_t1} - {2'b00, fd};
+    wire         f_g1   = !f_sub1[28];       // no borrow: keep the difference
+    wire [27:0]  f_r1   = f_g1 ? f_sub1[27:0] : f_t1;
     wire [27:0]  f_t2  = {f_r1[26:0], f_n[24]};
-    wire         f_g2  = (f_t2 >= {1'b0, fd});
-    wire [27:0]  f_r2  = f_g2 ? f_t2 - {1'b0, fd} : f_t2;
+    wire [28:0]  f_sub2 = {1'b0, f_t2} - {2'b00, fd};
+    wire         f_g2   = !f_sub2[28];       // no borrow: keep the difference
+    wire [27:0]  f_r2   = f_g2 ? f_sub2[27:0] : f_t2;
 
     reg  [39:0]  bus_a, bus_c;
     reg  [17:0]  bus_b;
@@ -605,7 +612,7 @@ module fm_synth #(
     reg  [3:0]   a1_sat, a2_sat, a3_sat;
     reg  [2:0]   a1_fsrc, a2_fsrc, a3_fsrc, a1_fd, a2_fd, a3_fd;
     reg  [3:0]   a1_m2, a2_m2, a3_m2;
-    reg  [10:0]  a1_hw, a2_hw, a3_hw;
+    reg  [9:0]   a1_hw, a2_hw, a3_hw;
     reg  [9:0]   a1_wa, a2_wa, a3_wa;
     reg  [1:0]   a1_wd, a2_wd, a3_wd, a1_k, a2_k, a3_k;
 
@@ -673,7 +680,7 @@ module fm_synth #(
     always @* begin
         hs_we = (a3_m2 == 4'd7) && a3_ok;
         hs_wa = a3_hw;
-        if (clr) begin hs_we = 1'b1; hs_wa = cx; end
+        if (clr) begin hs_we = 1'b1; hs_wa = cx[9:0]; end
     end
     always @(posedge clk) begin
         // (one RAM of two ports: a write takes the first, and no step reads a ring in the clock one is written)
@@ -693,7 +700,8 @@ module fm_synth #(
         a1_we <= u_we;  a1_wa <= wa0;  a1_wd <= u_wd;  a1_m2 <= u_m2;  a1_fsrc <= u_fsrc;  a1_fd <= u_fd;
         a1_fwe <= u_fwe;  a1_ok <= !(u_pkw && !pred);  a1_k <= u_imm[1:0];  a1_hw <= hwa0;
         // clock 1
-        if (a1_ae) acc <= a1_sub ? zv - add : zv + add;
+        // Invert and carry in for subtraction, using the same 48-bit adder.
+        if (a1_ae) acc <= zv + (add ^ {48{a1_sub}}) + {47'd0, a1_sub};
         a2_sh <= a1_sh;  a2_shv <= a1_shv;  a2_sat <= a1_sat;  a2_sz <= a1_sz;  a2_rw <= a1_rw;  a2_rwe <= a1_rwe;
         a2_we <= a1_we;  a2_wa <= a1_wa;  a2_wd <= a1_wd;  a2_m2 <= a1_m2;  a2_fsrc <= a1_fsrc;  a2_fd <= a1_fd;
         a2_fwe <= a1_fwe;  a2_ok <= a1_ok;  a2_k <= a1_k;  a2_hw <= a1_hw;
@@ -792,7 +800,7 @@ module fm_synth #(
             a2_rwe <= 1'b0;  a2_we <= 1'b0;  a2_fwe <= 1'b0;  a2_m2 <= 4'd0;
             a3_rwe <= 1'b0;  a3_we <= 1'b0;  a3_fwe <= 1'b0;  a3_m2 <= 4'd0;
             fp <= 2'd0;  dpos <= {DLEN{1'b0}};
-            for (k = 0; k < 16; k = k + 1) rp[k] <= 5'd0;
+            for (k = 0; k < 10; k = k + 1) rp[k] <= 5'd0;
             out_l <= 16'sd0;  out_r <= 16'sd0;
         end else if (clr) begin
             cx  <= cx + 11'd1;
