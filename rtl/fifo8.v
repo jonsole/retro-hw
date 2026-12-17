@@ -17,16 +17,18 @@ module fifo8 #(
 );
     reg [7:0]    mem [0:(1<<AW)-1];
     reg [AW-1:0] wp, rp;
-    reg [AW:0]   ram_count;
+    reg [AW:0]   total;
     reg          out_valid;
 
-    assign count = ram_count + out_valid;
-    assign full  = (ram_count == (1 << AW));
+    // Count RAM and the output register together. At exactly 2^AW
+    // bytes the RAM is full only if the output register is empty.
+    assign count = {1'b0, total};
+    assign full  = total[AW] && (!out_valid || total[0]);
     assign valid = out_valid;
 
     wire do_pop  = pop && out_valid;
-    // Refill the output register from the RAM (only data written in an earlier clock)
-    wire refill  = (ram_count != 0) && (!out_valid || do_pop);
+    wire in_ram  = (|total[AW:1]) || (total[0] && !out_valid);
+    wire refill  = in_ram && (!out_valid || do_pop);
     wire do_push = push && (!full || refill);   // when full, room appears as a byte moves out
 
     always @(posedge clk) begin
@@ -36,11 +38,12 @@ module fifo8 #(
 
     always @(posedge clk) begin
         if (rst) begin
-            wp <= 0; rp <= 0; ram_count <= 0; out_valid <= 1'b0;
+            wp <= 0; rp <= 0; total <= 0; out_valid <= 1'b0;
         end else begin
             if (do_push) wp <= wp + 1'b1;
             if (refill)  rp <= rp + 1'b1;
-            ram_count <= ram_count + do_push - refill;
+            if (do_push != do_pop)
+                total <= total + (do_pop ? {(AW+1){1'b1}} : {{AW{1'b0}}, 1'b1});
             if (refill)      out_valid <= 1'b1;
             else if (do_pop) out_valid <= 1'b0;
         end
