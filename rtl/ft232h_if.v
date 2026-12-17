@@ -48,7 +48,7 @@ module ft232h_if (
     //        byte as WR# falls), then data released and 8 clocks of recovery.
     localparam F_IDLE = 2'd0, F_READ = 2'd1, F_WRITE = 2'd2, F_REC = 2'd3;
     reg [1:0] fs;
-    reg [3:0] ft_t;
+    reg [2:0] ft_t;
     reg       sent;            // bytes went out since the last send-immediate
     reg [1:0] siwu_t;
     wire      room = rx_room && !rx_valid;
@@ -75,9 +75,10 @@ module ft232h_if (
                 sent      <= 1'b0;
             end
 
+            // Each transfer and recovery lasts eight clocks. Wrap between them.
+            ft_t <= (fs == F_IDLE) ? 3'd0 : ft_t + 1'b1;
             case (fs)
                 F_IDLE: begin
-                    ft_t <= 4'd0;
                     if (en && rxf && room) begin
                         ft_rd_n <= 1'b0;
                         fs      <= F_READ;
@@ -88,30 +89,25 @@ module ft232h_if (
                     end
                 end
                 F_READ: begin
-                    ft_t <= ft_t + 1'b1;
-                    if (ft_t == 4'd7) begin
+                    if (ft_t == 3'd7) begin
                         rx_byte  <= ft_d_i;
                         rx_valid <= 1'b1;
                         ft_rd_n  <= 1'b1;
-                        ft_t     <= 4'd0;
                         fs       <= F_REC;
                     end
                 end
                 F_WRITE: begin
-                    ft_t <= ft_t + 1'b1;
-                    if (ft_t == 4'd2) ft_wr_n <= 1'b0;
-                    if (ft_t == 4'd7) begin
+                    if (ft_t == 3'd2) ft_wr_n <= 1'b0;
+                    if (ft_t == 3'd7) begin
                         ft_wr_n <= 1'b1;
                         ft_d_oe <= 1'b0;
                         tx_pop  <= 1'b1;
                         sent    <= 1'b1;
-                        ft_t    <= 4'd0;
                         fs      <= F_REC;
                     end
                 end
                 F_REC: begin
-                    ft_t <= ft_t + 1'b1;
-                    if (ft_t == 4'd7) fs <= F_IDLE;
+                    if (ft_t == 3'd7) fs <= F_IDLE;
                 end
             endcase
         end

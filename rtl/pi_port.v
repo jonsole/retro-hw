@@ -53,9 +53,10 @@ module pi_port #(
     // REQ, which took two clocks to cross
     localparam P_IDLE = 3'd0, P_DRIVE = 3'd1, P_HELD = 3'd2, P_MOVE = 3'd3, P_FOLLOW = 3'd4, P_SETTLE = 3'd5;
     reg [2:0] ps;
-    reg       wr;                     // this byte is the Pi's write
-    reg [7:0] lt;                     // counts a lead time
-    wire      lead_done = ({24'd0, lt} == LEAD - 1);
+    // Count 0 through LEAD - 1, up to the original eight-bit limit.
+    localparam LTW = (LEAD > 256) ? 8 : (LEAD > 1) ? $clog2(LEAD) : 1;
+    reg [LTW-1:0] lt;
+    wire lead_done = ({{(32-LTW){1'b0}}, lt} == LEAD - 1);
 
     always @(posedge clk) begin
         rx_valid <= 1'b0;
@@ -70,17 +71,15 @@ module pi_port #(
             room <= 1'b0;
         end else case (ps)
             P_IDLE: begin
-                lt <= 8'd0;
+                lt <= {LTW{1'b0}};
                 if (req && dir && rx_room) begin
                     rx_byte  <= d_i;
                     rx_valid <= 1'b1;
                     ack      <= 1'b1;
-                    wr       <= 1'b1;
                     ps       <= P_HELD;
                 end else if (req && !dir && tx_valid) begin
                     d_o  <= tx_byte;
                     d_oe <= 1'b1;
-                    wr   <= 1'b0;
                     ps   <= P_DRIVE;
                 end
             end
@@ -94,13 +93,13 @@ module pi_port #(
             P_HELD:
                 if (!req) begin
                     d_oe   <= 1'b0;
-                    tx_pop <= !wr;
+                    tx_pop <= d_oe;       // only a read was driving the bus
                     ps     <= P_MOVE;
                 end
             P_MOVE:                   // the pop reaches the FIFO
                 ps <= P_FOLLOW;
             P_FOLLOW: begin           // its valid and count follow; HAVE and ROOM take them
-                lt <= 8'd0;
+                lt <= {LTW{1'b0}};
                 ps <= P_SETTLE;
             end
             default: begin            // P_SETTLE: HAVE and ROOM on the pins LEAD clocks before ACK falls

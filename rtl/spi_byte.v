@@ -45,7 +45,7 @@ module spi_byte (
                 busy <= 1'b1;
                 txr  <= tx;
                 mosi <= tx[7];
-                bitn <= 3'd0;
+                bitn <= 3'd1;              // bits sent, wrapping to zero after the eighth
                 hc   <= 8'd1;
             end else if (busy) begin
                 if (hc == half) begin
@@ -55,12 +55,12 @@ module spi_byte (
                         samp <= 1'b1;
                     end else begin
                         sclk <= 1'b0;              // falling: the next bit out, or the end
-                        if (bitn == 3'd7) begin
+                        if (bitn == 3'd0) begin
                             busy <= 1'b0;
                             rx   <= sh;
                         end else begin
                             bitn <= bitn + 1'b1;
-                            mosi <= txr[3'd6 - bitn];
+                            mosi <= txr[~bitn];   // bit 7 minus the number sent
                         end
                     end
                 end else
