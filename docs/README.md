@@ -34,6 +34,10 @@ Each machine documents its own instantiation: the registers that drive a core, t
 | FM synthesiser with filters and distortion (draft; the spec's sections 3 to 5 still describe an earlier engine: see its S28 and S29) | `rtl/fm_synth.v`, `fm_synth_sine.hex`, `fm_synth_ucode.hex`, `fm_synth_const.hex`, `fm_synth_gtab.hex`, `fm_synth_tanh.hex` | [spec/fm_synth.md](spec/fm_synth.md) | [guide/fm_synth.md](guide/fm_synth.md) (for programmers too) |
 | Platform parts: HDMI output, DDR output register | `platform/artix7/hdmi_out.v`, `oddr.v`, `lint_stub.v`; `platform/sim/oddr.v` | [spec/platform.md](spec/platform.md) | [guide/platform.md](guide/platform.md) |
 
+## FPGA area
+
+[RTL area savings](rtl-area/README.md) covers the 24 RTL files, with synthesis results, implementation notes and reproducible measurements.
+
 ## Decisions
 
 The reasons behind the cores' design are in [adr/](adr/README.md), one folder a block and one file a decision.

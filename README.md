@@ -35,6 +35,10 @@ Any machine's session may open a pull request. CI here runs the lint and every u
 
 Where a file came from is recorded in `PROVENANCE.md`.
 
+## FPGA area
+
+The [RTL area report](docs/rtl-area/README.md) compares the default cores before and after optimisation. It includes per-block resource counts, trade-offs, verification results and instructions for reproducing the measurements.
+
 ## Running the checks
 
     sh lint.sh
