@@ -132,8 +132,8 @@ module hdmi_packets #(
     reg         acr_due, avi_due, aif_due;
     reg  [1:0]  b_kind;                        // the second packet: 0 null, 1 ACR, 2 AVI, 3 audio InfoFrame
     reg         a_aud;                         // the first packet has samples
-    reg  [15:0] s_l [0:3], s_r [0:3];          // its samples
-    reg  [3:0]  s_p, s_b, s_cl, s_cr;          // present; first of a block of 192; channel status bits
+    reg  [55:0] audio [0:3];                   // padded sample, status and parity
+    reg  [3:0]  s_p, s_b;                      // present; first of a block of 192
     reg  [7:0]  blk;                           // the sample's place in its block of 192
 
     function [55:0] sub_aud(input [15:0] l, input [15:0] r, input cl, input cr);
@@ -195,14 +195,11 @@ module hdmi_packets #(
                 else if (aif_due) begin b_kind <= 2'd3;  aif_due <= 1'b0; end
                 else              b_kind <= 2'd0;
             end
-            // up to four samples are fetched
+            // Build a subpacket at each fetch so all four slots share the parity logic.
             if (isl && x >= 12'd1 && x <= 12'd4 && a_aud && fcnt != 4'd0) begin
-                s_l[x_slot]  <= f_q[15:0];
-                s_r[x_slot]  <= f_q[31:16];
-                s_p[x_slot]  <= 1'b1;
-                s_b[x_slot]  <= (blk == 8'd0);
-                s_cl[x_slot] <= cs_bit(blk, 1'b0);
-                s_cr[x_slot] <= cs_bit(blk, 1'b1);
+                audio[x_slot] <= sub_aud(f_q[15:0], f_q[31:16], cs_bit(blk, 1'b0), cs_bit(blk, 1'b1));
+                s_p[x_slot]   <= 1'b1;
+                s_b[x_slot]   <= (blk == 8'd0);
                 blk  <= (blk == 8'd191) ? 8'd0 : blk + 1'b1;
                 rp   <= rp + 1'b1;
                 fcnt <= fcnt + {3'd0, push} - 4'd1;
@@ -214,16 +211,14 @@ module hdmi_packets #(
                 he <= 8'd0;
                 for (n = 0; n < 4; n = n + 1) begin
                     se[n] <= 8'd0;
-                    sp[n] <= s_p[n] ? sub_aud(s_l[n], s_r[n], s_cl[n], s_cr[n]) : 56'd0;
+                    sp[n] <= s_p[n] ? audio[n] : 56'd0;
                 end
                 hdr <= (s_p != 4'd0) ? {s_b & s_p, 4'd0, 4'd0, s_p, 8'h02} : 24'd0;
             end else if (x_pkt && pk_x == 12'd31) begin
                 // the second
                 he <= 8'd0;
-                for (n = 0; n < 4; n = n + 1) begin
-                    se[n] <= 8'd0;
-                    sp[n] <= (b_kind == 2'd1) ? sub_acr : 56'd0;
-                end
+                for (n = 0; n < 4; n = n + 1) se[n] <= 8'd0;
+                sp[0] <= (b_kind == 2'd1) ? sub_acr : 56'd0;
                 case (b_kind)
                     2'd1: hdr <= 24'h000001;
                     2'd2: begin
@@ -273,6 +268,12 @@ module hdmi_packets #(
             o_m0 <= 2'd2;  o_m1 <= 2'd1;  o_m2 <= 2'd1;  o_g2 <= 1'b1;   // an island's
         end else if (x_pkt) begin
             o_m0 <= 2'd2;  o_m1 <= 2'd2;  o_m2 <= 2'd2;
+            // Only the first subpacket is distinct in packet two.
+            // ACR repeats it (including the check byte), the others pad with zeros.
+            if (pk_x[5]) begin
+                o_a1 <= {(b_kind == 2'd1) ? {3{b_lo[0]}} : 3'd0, b_lo[0]};
+                o_a2 <= {(b_kind == 2'd1) ? {3{b_hi[0]}} : 3'd0, b_hi[0]};
+            end
             o_a0 <= {pk_x != 12'd0, h_b, vs, hs};            // (bit 3: 0 in the island's first pixel only)
         end
     end

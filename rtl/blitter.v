@@ -151,12 +151,15 @@ module blitter #(
 
     // The row in hand
     reg  [AW-1:0] awa, bwa, dwa;               // word addresses
-    reg  [3:0]    od, oa, sh;                  // D's first bit in its word; A's; the shifter's
-    reg           lead;                        // B starts further in than D: one word read ahead
+    reg  [3:0]    od, oa, offset;             // D and A starting bits and B window offset
     reg  [18:0]   rem;                         // bits of the row still to write
     reg  [15:0]   bprev, bcur, creg;
-    reg  [31:0]   areg;                        // mask bits, from bit 31
-    reg  [5:0]    acnt;                        // ... how many
+    // The low acnt bits are pending, oldest first. A refill only happens
+    // with fewer than npx (at most 16) left, so 15 + 16 bits suffice.
+    reg  [30:0]   areg;
+    reg  [4:0]    acnt;
+    wire [30:0]   a_shift = areg << ~acnt;      // 31 - acnt puts the oldest at bit 30
+    reg  [15:0]   a_head;                      // aligned before the B and C reads
     reg           afirst;
     reg           q_b, q_c;                    // B, C still to ask for (this word)
     reg           x_b, x_c;                    // B, C asked for and not back
@@ -189,20 +192,27 @@ module blitter #(
     wire [15:0]   win  = job_rtl ? rev16(rd_s) : rd_s;
 
     // Combine
-    wire [31:0]   bsh   = {bprev, bcur} << sh;
-    wire [15:0]   b_mem = (sh == 4'd0) ? bcur : bsh[31:16];
+    // The low four bits of D - B select the window, including zero for aligned words.
+    wire [31:0]   pair  = {bprev, bcur};
+    wire [15:0]   b_mem = pair[{1'b0, offset} +: 16];
     wire [15:0]   b_al  = job_bconst ? (job_rtl ? rev16(job_value) : job_value) : b_mem;
     wire [15:0]   kw    = keyword(job_key, lb);
     wire [15:0]   a_key = pixor(b_al ^ (job_rtl ? rev16(kw) : kw), lb);
-    wire [15:0]   a_img = widen(areg[31:16], lb) >> od;
+    wire [15:0]   a_img = widen(a_head, lb) >> od;
     wire [15:0]   a_al  = (job_mask == 2'd2) ? a_key : rda ? a_img : 16'hFFFF;
     wire [15:0]   d_w   = (minterm(mt, a_al, b_al, creg) & m) | (creg & ~m);
     wire [15:0]   d_r   = job_rtl ? rev16(d_w) : d_w;
 
-    wire [AW:0]   sx_a = {{(AW-15){job_astride[15]}}, job_astride};
-    wire [AW:0]   sx_b = {{(AW-15){job_bstride[15]}}, job_bstride};
-    wire [AW:0]   sx_d = {{(AW-15){job_dstride[15]}}, job_dstride};
+    // S_NXT moves one row address per clock through a shared adder.
+    wire [15:0]   stride = (nx == 2'd0) ? job_astride : (nx == 2'd1) ? job_bstride : job_dstride;
+    wire [AW:0]   row_base = (MASKIMG != 0) ? ra : rb;
+    wire [AW:0]   next_row = row_base + {{(AW-15){stride[15]}}, stride};
     wire [AW-1:0] one  = job_rtl ? {AW{1'b1}} : {{(AW-1){1'b0}}, 1'b1};   // the next word: -1 or +1
+
+    // The word on the bus also selects the address to step.
+    wire          use_b = (st == S_BL) || (st == S_BC && q_b);
+    wire [AW-1:0] word_addr = (MASKIMG != 0 && st == S_A) ? awa : use_b ? bwa : dwa;
+    wire [AW-1:0] next_word = word_addr + one;
 
     wire          can  = enable && !mem_req;                   // a request may be put up
     wire          empty = (job_width == 16'd0) || (job_height == 16'd0);
@@ -230,7 +240,7 @@ module blitter #(
             mem_req <= 1'b0;  mem_we <= 1'b0;  mem_be <= 2'b11;
             x_b <= 1'b0;  x_c <= 1'b0;  q_b <= 1'b0;  q_c <= 1'b0;
             // (so a first job that reads no C, B or mask writes no unknowns in simulation)
-            creg <= 16'd0;  bprev <= 16'd0;  bcur <= 16'd0;  areg <= 32'd0;
+            creg <= 16'd0;  bprev <= 16'd0;  bcur <= 16'd0;  areg <= 31'd0;
             su_i <= 3'd0;  dl_i <= 3'd0;  w_up <= 1'b0;  dlc <= 4'd0;  dl_got <= 2'd0;
         end else begin
             if (stop && busy) stop_p <= 1'b1;
@@ -289,16 +299,15 @@ module blitter #(
             S_ROW: begin
                 awa <= ra[AW:1];  bwa <= rb[AW:1];  dwa <= rd[AW:1];
                 od  <= od0[3:0];  oa <= oa0[3:0];
-                sh  <= ob0[3:0] - od0[3:0];
-                lead <= rdb && (ob0 > od0);
+                offset <= od0[3:0] - ob0[3:0];
                 rem <= {3'd0, job_width} << lb;
-                afirst <= 1'b1;  acnt <= 6'd0;
+                afirst <= 1'b1;  acnt <= 5'd0;
                 st <= (rdb && (ob0 > od0)) ? S_BL : S_A;
             end
 
             // One source word ahead
             S_BL: if (can) begin
-                ask(1'b0, bwa);  bwa <= bwa + one;  st <= S_BLW;
+                ask(1'b0, word_addr);  bwa <= next_word;  st <= S_BLW;
             end
             S_BLW: if (mem_rvalid) begin
                 bcur <= win;  st <= S_A;
@@ -306,20 +315,16 @@ module blitter #(
 
             // The mask bits this word needs
             S_A: begin
-                if (rda && acnt < {1'b0, npx}) begin
-                    if (can) begin ask(1'b0, awa);  awa <= awa + one;  st <= S_AW; end
+                if (rda && acnt < npx) begin
+                    if (can) begin ask(1'b0, word_addr);  awa <= next_word;  st <= S_AW; end
                 end else begin
+                    a_head <= a_shift[30:15];
                     q_b <= rdb;  q_c <= rdc;  st <= S_BC;
                 end
             end
             S_AW: if (mem_rvalid) begin
-                if (afirst) begin
-                    areg  <= {win, 16'h0000} << oa;
-                    acnt  <= 6'd16 - {2'b00, oa};
-                end else begin
-                    areg  <= areg | ({win, 16'h0000} >> acnt);
-                    acnt  <= acnt + 6'd16;
-                end
+                areg <= {areg[14:0], win};
+                acnt <= afirst ? 5'd16 - {1'b0, oa} : acnt + 5'd16;
                 afirst <= 1'b0;
                 st <= S_A;
             end
@@ -327,9 +332,9 @@ module blitter #(
             // B and C: asked for one after the other, then both awaited
             S_BC: begin
                 if (q_b) begin
-                    if (can) begin ask(1'b0, bwa);  bwa <= bwa + one;  q_b <= 1'b0;  x_b <= 1'b1; end
+                    if (can) begin ask(1'b0, word_addr);  bwa <= next_word;  q_b <= 1'b0;  x_b <= 1'b1; end
                 end else if (q_c) begin
-                    if (can) begin ask(1'b0, dwa);  q_c <= 1'b0;  x_c <= 1'b1; end
+                    if (can) begin ask(1'b0, word_addr);  q_c <= 1'b0;  x_c <= 1'b1; end
                 end else st <= S_BCW;
                 if (mem_rvalid) begin
                     if (x_b) begin bprev <= bcur;  bcur <= win;  x_b <= 1'b0; end
@@ -347,21 +352,18 @@ module blitter #(
             S_CALC: begin
                 mem_wdata <= (LE != 0) ? {d_r[7:0], d_r[15:8]} : d_r;
                 mem_be    <= (LE != 0) ? {be_o, be_e} : {be_e, be_o};
-                if (rda) begin
-                    areg <= areg << npx;
-                    acnt <= acnt - {1'b0, npx};
-                end
+                if (rda) acnt <= acnt - npx;
                 st <= S_WR;
             end
             S_WR: begin
                 if (can && !w_up) begin
-                    ask(1'b1, dwa);  w_up <= 1'b1;
+                    ask(1'b1, word_addr);  w_up <= 1'b1;
                 end
                 if (mem_ack && w_up) begin
                     w_up   <= 1'b0;
                     mem_we <= 1'b0;
                     rem <= rem - {14'd0, cnt};
-                    dwa <= dwa + one;
+                    dwa <= next_word;
                     od  <= 4'd0;
                     if (rem == {14'd0, cnt}) begin st <= S_NXT;  nx <= 2'd0; end
                     else if (stop_p) finish(1'b0);
@@ -372,17 +374,19 @@ module blitter #(
             // The row's end: the three addresses move on, one a clock
             S_NXT: begin
                 nx <= nx + 1'b1;
-                case (nx)
-                    2'd0: ra <= ra + sx_a;
-                    2'd1: rb <= rb + sx_b;
-                    default: begin
-                        rd   <= rd + sx_d;
-                        rows <= rows - 1'b1;
-                        if (rows == 16'd1) st <= S_END;
-                        else if (stop_p)   finish(1'b0);
-                        else               st <= S_ROW;
-                    end
-                endcase
+                // Rotate A, B, D through the adder. Without A, leave the
+                // first clock idle and rotate just B and D on the last two.
+                if (MASKIMG != 0 || nx != 2'd0) begin
+                    ra <= rb;
+                    rb <= rd;
+                    rd <= next_row;
+                end
+                if (nx == 2'd2) begin
+                    rows <= rows - 1'b1;
+                    if (rows == 16'd1) st <= S_END;
+                    else if (stop_p)   finish(1'b0);
+                    else               st <= S_ROW;
+                end
             end
 
             // The job's end: the chain, or idle

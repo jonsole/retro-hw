@@ -61,8 +61,9 @@ module sprite_pix (
         fl_s <= {fl_s[0], flush_t};
     end
     wire [5:0] wp    = g2b(wg2);
-    wire [5:0] cnt   = wp - rp;
-    wire       avail = cnt[5] ? (cnt == 6'd32) : (cnt != 6'd0);   // (more than 32: the reads have passed the writes)
+    // On the same lap the writer must be ahead. On opposite laps
+    // it must be at or behind the reader (equal addresses mean full).
+    wire       avail = wp[5] ^ rp[5] ^ (wp[4:0] > rp[4:0]);
 
     reg  skip;                         // flushed during this line: off until the next
     // The span is a flag: set as t comes to hs, cleared as it comes to xe
@@ -80,19 +81,27 @@ module sprite_pix (
     reg  [10:0] f;                     // ... and the fraction
     reg         dead;                  // underran: nothing more this frame
 
-    wire [3:0] ppw   = 4'd8 >> (lb - 1'b1);                // pixels per word: 8, 4, 2
-    wire [3:0] ppm1  = ppw - 1'b1;
     wire [2:0] pi    = p;                                  // the pixel's place in the word
-    wire [1:0] v2    = head[(4'd14 - {pi, 1'b0}) +: 2];
-    wire [3:0] v4    = head[(4'd12 - {pi[1:0], 2'b00}) +: 4];
+    wire [1:0] v2    = head[{~pi, 1'b0} +: 2];
+    wire [3:0] v4    = head[{~pi[1:0], 2'b00} +: 4];
     wire [7:0] v8    = pi[0] ? head[7:0] : head[15:8];
     wire [7:0] value = (lb == 2'd1) ? {6'd0, v2} : (lb == 2'd2) ? {4'd0, v4} : v8;
     // The next place: pixels on from the word's start, the words passed
     wire [16:0] pos  = {3'd0, p, f} + {1'b0, xstep};
     wire [5:0]  npix = pos[16:11];
     wire [10:0] nf   = pos[10:0];
-    wire [5:0]  wc   = npix >> (3'd4 - lb);                // pixels per word: 8, 4, 2
-    wire [2:0]  np   = npix[2:0] & ppm1[2:0];
+    // Split the integer position at the word boundary for this depth.
+    reg [5:0] wc;
+    reg [2:0] np;
+    always @(*) case (lb)
+        2'd1: begin wc = {3'd0, npix[5:3]}; np = npix[2:0];          end
+        2'd2: begin wc = {2'd0, npix[5:2]}; np = {1'b0, npix[1:0]}; end
+        2'd3: begin wc = {1'd0, npix[5:1]}; np = {2'd0, npix[0]};   end
+        default: begin wc = {4'd0, npix[5:4]}; np = 3'd0; end
+    endcase
+
+    // A partial final word adds one to the normal pointer advance.
+    wire round_up = last_px && (|np || |nf);
 
     always @(posedge clk_pix) begin
         if (t == 10'd12) skip <= 1'b0;     // the next line's settings are taken
@@ -117,13 +126,11 @@ module sprite_pix (
         end else if (in_span && !dead && avail) begin
             opaque <= (value != 8'd0) && (t >= 10'd144);
             idx    <= (lb == 2'd3) ? value : {pal, value[3:0]};
+            rp <= rp + wc + {5'd0, round_up};
             if (last_px) begin
-                // the words passed go, and the one in use, used up or not
-                rp <= rp + wc + ((np != 3'd0 || nf != 11'd0) ? 6'd1 : 6'd0);
                 p  <= 3'd0;
                 f  <= 11'd0;
             end else begin
-                rp <= rp + wc;
                 p  <= np;
                 f  <= nf;
             end

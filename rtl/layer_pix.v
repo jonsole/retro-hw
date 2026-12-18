@@ -88,7 +88,7 @@ module layer_pix #(
     end
     wire        tl     = (TILES != 0) && tile;
 
-    reg  [15:0] sh [0:7];              // shifters
+    reg  [127:0] sh;                   // the group's eight words
     reg  [9:0]  sha;                   // ... and the group's PAL and PRI (tiles)
     reg  [5:0]  shg;                   // ... and its settings
     wire        pl     = (PLANAR != 0) && shg[0];
@@ -100,28 +100,31 @@ module layer_pix #(
     reg  [3:0]  pos;                   // pixel in the group
     reg  [2:0]  hsub;                  // screen pixels shown of this source pixel
 
-    // The pixel at pos. Planar: bit 15 - pos of each plane's word. Chunky at 1
-    // bit is the same with one plane. Deeper chunky: the pixel's word first
-    // (the highest register holds the leftmost pixels), then its place in it.
-    wire [6:0]  bitp  = {3'd0, pos} << lb;                 // chunky: bit of the pixel in the group
-    wire [2:0]  wi    = ((3'd1 << lb) - 1'b1) - bitp[6:4]; // ... and its data register
-    wire [15:0] cwd   = sh[wi];
-    wire        one   = pl || (lb == 2'd0);                // a bit a word: planar, or 1-bit chunky
-    wire [2:0]  np    = pl ? planes : 3'd0;
-    reg  [7:0]  value;
+    // Chunky pixels start in the high byte of the highest word.
+    // Select one byte, then the pixel within that byte.
+    reg  [3:0] byte_index;
+    always @(*) case (lb)
+        2'd0:    byte_index = {3'd0, ~pos[3]};
+        2'd1:    byte_index = {2'd0, ~pos[3:2]};
+        2'd2:    byte_index = {1'b0, ~pos[3:1]};
+        default: byte_index = ~pos;
+    endcase
+    wire [7:0] packed_byte = sh[{byte_index, 3'b000} +: 8];
+    reg  [7:0] value;
     always @(*) begin : px
         integer p;
         value = 8'd0;
-        if (one) begin
+        if (pl) begin
             for (p = 0; p < 8; p = p + 1)
-                value[p] = (p <= np) ? sh[p][4'd15 - pos] : 1'b0;
+                value[p] = (p <= planes) ? sh[{p[2:0], ~pos}] : 1'b0;
         end else case (lb)
-            2'd1:    value[1:0] = cwd[{~pos[2:0], 1'b0} +: 2];
-            2'd2:    value[3:0] = cwd[{~pos[1:0], 2'b00} +: 4];
-            default: value      = pos[0] ? cwd[7:0] : cwd[15:8];
+            2'd0:    value[0]   = packed_byte[~pos[2:0]];
+            2'd1:    value[1:0] = packed_byte[{~pos[1:0], 1'b0} +: 2];
+            2'd2:    value[3:0] = pos[0] ? packed_byte[3:0] : packed_byte[7:4];
+            default: value      = packed_byte;
         endcase
     end
-    wire        deep  = pl ? planes[2] : (lb == 2'd3);     // more than 4 bits: no palette offset
+    wire        deep  = shg[3];                            // more than 4 bits: no palette offset
     wire [4:0]  ca    = pos[3] ? sha[9:5] : sha[4:0];      // the tile column's PRI and PAL
     wire [3:0]  blk   = tl ? palofs + ca[3:0] : palofs;
 
@@ -131,23 +134,10 @@ module layer_pix #(
     wire        step  = (hsub == (3'd7 >> (2'd3 - hs)));   // last screen pixel of this source pixel
     wire        first = active && (hn == xs);              // the window starts with the next pixel
 
-    // Load the shifters from the data registers
-    task load;
-        integer i;
-        begin
-            if (avail) begin
-                for (i = 0; i < 8; i = i + 1) sh[i] <= dat[16*i +: 16];
-                sha    <= (TILES != 0) ? attr : 10'd0;
-                shg    <= gset;
-                take_t <= ~take_t;
-                ok     <= 1'b1;
-            end else begin
-                ok        <= 1'b0;
-                overrun_t <= ~overrun_t;
-            end
-        end
-    endtask
-
+    // All loads use the same data and handshake. Prefetch only when
+    // full. At a group boundary an empty slot counts as an overrun.
+    wire        prefetch = !primed && ready && avail;
+    wire        need_group = first ? !primed : (in_win && step && last && !at_xe);
     always @(posedge clk_pix) begin
         if (!en) begin
             opaque    <= 1'b0;
@@ -165,20 +155,26 @@ module layer_pix #(
             pri    <= tl && ca[4];
             raw    <= (in_win && ok) ? value : 8'd0;
             raw_gs <= {pl, shg[3:1]};
-            if (!primed && ready && avail) begin
-                load;                          // the first group, ahead of the window
-                primed <= 1'b1;
+            if (prefetch || need_group) begin
+                if (avail) begin
+                    sh     <= dat;
+                    sha    <= (TILES != 0) ? attr : 10'd0;
+                    shg    <= gset;
+                    take_t <= ~take_t;
+                    ok     <= 1'b1;
+                end else begin
+                    ok        <= 1'b0;
+                    overrun_t <= ~overrun_t;
+                end
             end
+            if (prefetch || first) primed <= 1'b1;
             if (first) begin
                 pos  <= pos0;
                 hsub <= 3'd0;
-                if (!primed) load;             // (counts as overrun if it is not there)
-                primed <= 1'b1;
             end else if (in_win) begin
                 if (step) begin
                     hsub <= 3'd0;
                     pos  <= nxp[3:0];
-                    if (last && !at_xe) load;
                 end else
                     hsub <= hsub + 1'b1;
             end

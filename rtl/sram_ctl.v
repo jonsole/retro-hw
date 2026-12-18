@@ -50,16 +50,12 @@ module sram_ctl (
     assign start_next = sc[0];
     assign next_cycle = (sc == 4'd9) ? 3'd0 : sc[3:1] + 1'b1;
 
-    reg        owner;      // a cycle is in progress
-    reg        cur_we;     // ... and it is a write
     reg        prev_rd;    // the previous cycle, whose data is on the pins now, is a read
 
     always @(posedge clk) begin
         rvalid <= 1'b0;
 
         if (rst) begin
-            owner       <= 1'b0;
-            cur_we      <= 1'b0;
             sram_ce_n   <= 1'b1;
             sram_ub_n   <= 1'b1;
             sram_lb_n   <= 1'b1;
@@ -70,52 +66,30 @@ module sram_ctl (
             sram_dq_o   <= 16'd0;
             prev_rd     <= 1'b0;
         end else if (start_next) begin
-            // The cycle in progress moves to its second clock on the pins
-            prev_rd  <= owner && !cur_we;
+            // The registered second-half /OE is low throughout a read.
+            prev_rd <= !sram_oe_n_f;
 
             // Clock 0 of the next cycle
-            if (go) begin
-                owner     <= 1'b1;
-                cur_we    <= go_we;
-                sram_a    <= go_addr[21:1];
-                sram_ce_n <= 1'b0;
-                if (go_we) begin
-                    sram_ub_n   <= ~go_be[1];
-                    sram_lb_n   <= ~go_be[0];
-                    sram_dq_o   <= go_wdata;
-                    sram_oe_n_r <= 1'b1;  sram_oe_n_f <= 1'b1;
-                    sram_we_n_r <= 1'b1;  sram_we_n_f <= 1'b0;
-                    sram_dq_t_r <= 1'b1;  sram_dq_t_f <= 1'b0;
-                end else begin
-                    sram_ub_n   <= 1'b0;
-                    sram_lb_n   <= 1'b0;
-                    sram_oe_n_r <= 1'b1;  sram_oe_n_f <= 1'b0;
-                    sram_we_n_r <= 1'b1;  sram_we_n_f <= 1'b1;
-                    sram_dq_t_r <= 1'b1;  sram_dq_t_f <= 1'b1;
-                end
-            end else begin
-                owner       <= 1'b0;
-                cur_we      <= 1'b0;
-                sram_ce_n   <= 1'b1;
-                sram_ub_n   <= 1'b1;
-                sram_lb_n   <= 1'b1;
-                sram_oe_n_r <= 1'b1;  sram_oe_n_f <= 1'b1;
-                sram_we_n_r <= 1'b1;  sram_we_n_f <= 1'b1;
-                sram_dq_t_r <= 1'b1;  sram_dq_t_f <= 1'b1;
-            end
+            if (go) sram_a <= go_addr[21:1];
+            if (go && go_we) sram_dq_o <= go_wdata;
+            sram_ce_n <= !go;
+            sram_ub_n <= !go || (go_we && !go_be[1]);
+            sram_lb_n <= !go || (go_we && !go_be[0]);
+            sram_oe_n_r <= 1'b1;  sram_oe_n_f <= !(go && !go_we);
+            sram_we_n_r <= 1'b1;  sram_we_n_f <= !(go && go_we);
+            sram_dq_t_r <= 1'b1;  sram_dq_t_f <= !(go && go_we);
         end else begin
             // The previous cycle ends on the pins at this edge: collect read data
             if (prev_rd) begin
                 rdata  <= sram_dq_i;
                 rvalid <= 1'b1;
             end
-            // Clock 1 of the cycle in progress
-            if (owner && cur_we) begin
-                sram_we_n_r <= 1'b0;  sram_we_n_f <= 1'b1;   // /WE rises 5 ns into clock 1
-                sram_dq_t_r <= 1'b0;  sram_dq_t_f <= 1'b0;
-            end else if (owner) begin
-                sram_oe_n_r <= 1'b0;  sram_oe_n_f <= 1'b0;
-            end
+            // Clock 1 repeats the previous half-clock, except that /WE
+            // rises halfway through. The data bus stays driven for a write.
+            sram_oe_n_r <= sram_oe_n_f;
+            sram_we_n_r <= sram_dq_t_f;
+            sram_we_n_f <= 1'b1;
+            sram_dq_t_r <= sram_dq_t_f;
         end
     end
 endmodule

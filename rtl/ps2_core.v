@@ -83,7 +83,6 @@ module ps2_core (
     reg  [4:0]  fcount;
     wire        f_pop  = fifo_pop && fcount != 5'd0;
     reg         f_push;
-    reg  [7:0]  f_byte;
     assign fifo_byte     = (fcount != 5'd0) ? fifo[fh] : 8'h00;
     assign fifo_count    = fcount;
     assign fifo_overflow = !rst && f_push && fcount == 5'd16;
@@ -91,11 +90,12 @@ module ps2_core (
     // ---------------------------------------------------------------- receive and send
     reg  [3:0]  rn;                    // bits of the frame so far
     reg  [9:0]  rsh;                   // data, parity, stop (start checked on its own)
-    reg  [17:0] rt;                    // time since the frame's last bit
     reg         tx, tx_ack;            // sending; waiting for the keyboard's answer
     reg  [8:0]  tsh;                   // data and parity still to send
     reg  [3:0]  tn;
-    reg  [20:0] tt;                    // time: the 100 us hold, then the 15 ms limit
+    // TX cancels any partial RX frame. The next start bit resets the
+    // timer before RX needs it again, so both directions can share it.
+    reg  [20:0] timer;
 
     wire        send_w = tx_req && en && !tx;
     assign      tx_busy = tx;
@@ -107,7 +107,7 @@ module ps2_core (
     assign rx_frame_err  = (rx_bit && rn == 4'd0 && ds[1])   // no start bit
                         || (rx_last && !ds[1]);              // a bad stop bit
     assign rx_parity_err = rx_last && ds[1] && !(^rsh[9:1]);
-    assign tx_timeout    = !rst && tx && tt == 21'd1500000;
+    assign tx_timeout    = !rst && tx && timer == 21'd1500000;
 
     // A byte from elsewhere waits here a clock if a real one is taken on
     // the same clock.
@@ -121,7 +121,7 @@ module ps2_core (
         rx_stb <= 1'b0;
         if (rst) begin
             fh <= 4'd0; ft <= 4'd0; fcount <= 5'd0;
-            rn <= 4'd0; rt <= 18'd0; tx <= 1'b0; tx_ack <= 1'b0;
+            rn <= 4'd0; timer <= 21'd0; tx <= 1'b0; tx_ack <= 1'b0;
             ps2_clk_low <= 1'b0; ps2_data_low <= 1'b0;
             ins_wait <= 1'b0;
         end else begin
@@ -129,13 +129,12 @@ module ps2_core (
             ins_wait <= 1'b0;
             if (ins_any && rx_en) begin
                 f_push  <= en;
-                f_byte  <= ins_now;
                 rx_stb  <= 1'b1;
                 rx_byte <= ins_now;
             end
             // ... and the keyboard's, which goes first on the same clock
             if (rx_bit) begin
-                rt <= 18'd0;
+                timer <= 21'd0;
                 if (rn == 4'd0) begin
                     if (!ds[1]) rn <= 4'd1;                 // a start bit
                 end else begin
@@ -145,7 +144,6 @@ module ps2_core (
                 end
                 if (rx_good) begin
                     f_push  <= en;
-                    f_byte  <= rsh[8:1];
                     rx_stb  <= 1'b1;
                     rx_byte <= rsh[8:1];
                     if (ins_any && rx_en) begin
@@ -154,22 +152,22 @@ module ps2_core (
                     end
                 end
             end else if (!tx && rn != 4'd0) begin
-                if (rt == 18'd200000) rn <= 4'd0;           // 2 ms without a bit: start again
-                else rt <= rt + 1'b1;
+                if (timer == 21'd200000) rn <= 4'd0;           // 2 ms without a bit: start again
+                else timer <= timer + 1'b1;
             end
             // ---- sending
             if (send_w) begin
                 tx <= 1'b1; tx_ack <= 1'b0;
                 tsh <= {~^tx_byte, tx_byte};                // odd parity
                 tn  <= 4'd0;
-                tt  <= 21'd0;
+                timer <= 21'd0;
                 rn  <= 4'd0;
                 ps2_clk_low  <= 1'b1;                       // hold the clock low ...
                 ps2_data_low <= 1'b0;
             end else if (tx) begin
-                tt <= tt + 1'b1;
+                timer <= timer + 1'b1;
                 if (ps2_clk_low) begin
-                    if (tt == 21'd10000) begin              // ... 100 us; then data low, clock free
+                    if (timer == 21'd10000) begin              // ... 100 us; then data low, clock free
                         ps2_data_low <= 1'b1;
                         ps2_clk_low  <= 1'b0;
                     end
@@ -193,7 +191,7 @@ module ps2_core (
             end
             // ---- the FIFO (a byte is dropped when it is full)
             if (f_push && fcount != 5'd16) begin
-                fifo[ft] <= f_byte;
+                fifo[ft] <= rx_byte;
                 ft <= ft + 1'b1;
             end
             if (f_pop) fh <= fh + 1'b1;

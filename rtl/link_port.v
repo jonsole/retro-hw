@@ -58,6 +58,7 @@ module link_port #(
         reg           pi_r, rdy_r, chg_r;
         reg [DET-1:0] pt;
         wire          seen = pin_s[1];                      // a Pi's level, now
+        wire [DET:0] step = {1'b0, pt} + 1'b1;
         always @(posedge clk) begin
             pin_s <= {pin_s[0], !pi_n};
             chg_r <= 1'b0;
@@ -66,10 +67,10 @@ module link_port #(
             end else if (rdy_r && seen == pi_r) pt <= {DET{1'b0}};
             else if (!rdy_r && seen != pi_r) begin
                 pi_r <= seen;  pt <= {DET{1'b0}};           // (before the first pick: the level being timed)
-            end else if (&pt) begin
+            end else if (step[DET]) begin
                 chg_r <= rdy_r;                             // (the first pick empties nothing: reset did)
                 pi_r  <= seen;  rdy_r <= 1'b1;  pt <= {DET{1'b0}};
-            end else pt <= pt + 1'b1;
+            end else pt <= step[DET-1:0];
         end
         assign pi_q = pi_r;  assign rdy = rdy_r;  assign chg = chg_r;
     end else begin : nodet

@@ -38,13 +38,17 @@ module slip_rx #(
 
     wire        match_on = ctl_en || ctl_lock;
     reg  [2:0]  ds;
-    reg  [7:0]  mc;            // the command byte
+    reg  [1:0]  command;       // 1-3, or zero for a malformed command
     reg  [7:0]  kb;            // KEY's b
 
     // An escaped byte: DC is C0, DD is DB, any other byte is itself
     function [7:0] unesc(input [7:0] b);
         unesc = (b == B_ESC_END) ? B_END : (b == B_ESC_ESC) ? B_ESC : b;
     endfunction
+
+    // Only the next valid byte after an escape maps DC and DD.
+    wire escaped = ds == D_ESC || ds == D_KBESC || ds == D_KBINVESC;
+    wire [7:0] decoded = escaped ? unesc(in_byte) : in_byte;
 
     always @(posedge clk) begin
         out_valid  <= 1'b0;
@@ -61,42 +65,35 @@ module slip_rx #(
             end else if (in_byte == B_END) begin
                 ds <= D_CMD;
             end else case (ds)
-                D_DATA: if (in_byte == B_ESC) ds <= D_ESC;
-                        else begin out_valid <= 1'b1; out_byte <= in_byte; end
-                D_ESC: begin
-                    out_valid <= 1'b1;
-                    out_byte  <= unesc(in_byte);
-                    ds        <= D_DATA;
-                end
+                D_DATA, D_ESC: if (!escaped && in_byte == B_ESC) ds <= D_ESC;
+                    else begin
+                        out_valid <= 1'b1;
+                        out_byte  <= decoded;
+                        ds <= D_DATA;
+                    end
                 D_CMD: begin
-                    mc <= in_byte;
+                    command <= (in_byte[7:2] == 0) ? in_byte[1:0] : 2'd0;
                     ds <= (KEY_ON && in_byte == C_KEY) ? D_KB : D_INV;
                 end
                 D_INV: begin
                     ds <= D_DATA;
-                    if (in_byte == ~mc && mc >= 8'd1 && mc <= 8'd3) begin
-                        cmd_break  <= (mc == 8'd1) && ctl_en;
-                        cmd_reset  <= (mc == 8'd2);
-                        cmd_upload <= (mc == 8'd3);
+                    if (in_byte == ~{6'd0, command}) begin
+                        cmd_break  <= (command == 2'd1) && ctl_en;
+                        cmd_reset  <= (command == 2'd2);
+                        cmd_upload <= (command == 2'd3);
                     end
                 end
-                D_KB: if (in_byte == B_ESC) ds <= D_KBESC;
-                      else begin kb <= in_byte; ds <= D_KBINV; end
-                D_KBESC: begin
-                    kb <= unesc(in_byte);
-                    ds <= D_KBINV;
-                end
-                D_KBINV: if (in_byte == B_ESC) ds <= D_KBINVESC;
-                         else begin
-                             ds <= D_DATA;
-                             cmd_key  <= (in_byte == ~kb) && ctl_en;
-                             key_byte <= kb;
-                         end
-                default: begin   // D_KBINVESC
-                    ds <= D_DATA;
-                    cmd_key  <= (unesc(in_byte) == ~kb) && ctl_en;
-                    key_byte <= kb;
-                end
+                D_KB, D_KBESC: if (!escaped && in_byte == B_ESC) ds <= D_KBESC;
+                    else begin
+                        kb <= decoded;
+                        ds <= D_KBINV;
+                    end
+                D_KBINV, D_KBINVESC: if (!escaped && in_byte == B_ESC) ds <= D_KBINVESC;
+                    else begin
+                        ds <= D_DATA;
+                        cmd_key <= (decoded == ~kb) && ctl_en;
+                        key_byte <= kb;
+                    end
             endcase
         end
     end

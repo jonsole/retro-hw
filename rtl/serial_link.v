@@ -55,6 +55,12 @@ module serial_link #(
     localparam [AW+1:0] SIZE = {2'b01, {AW{1'b0}}};
     localparam [AW+1:0] ROOM = SIZE - RX_MARGIN[AW+1:0];
 
+    // The FIFO includes its output register. Its only count above SIZE
+    // is SIZE + 1, so saturation only needs to clear the low bit.
+    function [AW:0] capped(input [AW+1:0] n);
+        capped = {n[AW:1], n[0] && !n[AW]};
+    endfunction
+
     // ---------------------------------------------------------------- decoder
     wire       d_valid;
     wire [7:0] d_byte;
@@ -72,7 +78,7 @@ module serial_link #(
     fifo8 #(.AW(AW)) rx_fifo (.clk(clk), .rst(rx_clear), .push(d_valid), .wdata(d_byte),
                               .pop(rx_pop), .rdata(rx_byte), .count(rx_n), .full(),
                               .valid(rx_valid));
-    assign rx_count   = (rx_n > SIZE) ? SIZE[AW:0] : rx_n[AW:0];
+    assign rx_count   = capped(rx_n);
     assign fe_rx_room = rx_n < ROOM;
 
     // ---------------------------------------------------------------- transmit FIFO
@@ -81,6 +87,6 @@ module serial_link #(
     fifo8 #(.AW(AW)) tx_fifo (.clk(clk), .rst(tx_clear), .push(tx_push && tx_en), .wdata(tx_byte),
                               .pop(fe_tx_pop || tx_dropped), .rdata(fe_tx_byte), .count(tx_n),
                               .full(tx_full), .valid(fe_tx_valid));
-    assign tx_space    = (tx_n >= SIZE) ? {(AW+1){1'b0}} : SIZE[AW:0] - tx_n[AW:0];
+    assign tx_space    = SIZE[AW:0] - capped(tx_n);
     assign fe_tx_empty = tx_n == 0;
 endmodule

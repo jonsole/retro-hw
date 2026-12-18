@@ -131,9 +131,6 @@ module copper_engine #(
     assign error = exec && (op > OP_MORE || op == OP_ERR ||
                             (op == OP_CALL && sp == 4'd8) || (op == OP_RET && sp == 4'd0));
 
-    wire [AW:1] npc_n = npc + {{(AW-2){1'b0}}, len};        // the instruction after
-    wire [AW:1] npc_s = npc_n + {{(AW-2){1'b0}}, skip_len}; // ... and the one after that
-
     // Reached: the beam is at or past (line, pixel) in the frame
     wire        t_never  = (pos_line >= VTOT) || (pos_px >= HTOT);
     wire        t_reach  = !t_never && ((beam_v > pos_line) || (beam_v == pos_line && beam_h >= pos_px));
@@ -153,6 +150,13 @@ module copper_engine #(
         endcase
     endfunction
 
+    // Only a taken skip advances by both lengths. Add those small
+    // fields first, so the normal and skip paths share the PC adder.
+    wire skip = (op == OP_SKIP  && (pos_rel ? t_preach : t_reach)) ||
+                (op == OP_SKIPC && cond(cc, flags));
+    wire [AW:1] step = {{(AW-2){1'b0}}, len} + {{(AW-2){1'b0}}, (skip ? skip_len : 2'd0)};
+    wire [AW:1] next_pc = npc + step;
+
     // Resume: list 2's place. A WAIT still waiting, a second clock not run
     // or a write not on the bus is run again; after a skip, npc is past it
     assign save2    = frame && run && resume && in2;
@@ -163,20 +167,32 @@ module copper_engine #(
     assign pc      = (xs == X_RUN) ? npc : xpc;           // stopped: the STOP
 
     // ---------------------------------------------------------------- main
-    reg        flush;                  // throw the fetched words away, fetch from f_to
-    reg [AW:1] f_to;
+    reg        flush;                  // throw the fetched words away, begin fetching again
     reg [1:0]  used;                   // words taken from the buffer this clock
+
+    // A restart wins over execution. Dropping run holds the PC
+    // unless the instruction already redirects the fetch.
+    wire jump = op == OP_JUMP || (op == OP_CALL && sp != 4'd8);
+    wire ret  = op == OP_RET && sp != 4'd0;
+    always @(posedge clk) begin
+        if (rst) npc <= {AW{1'b0}};
+        else if (hold) npc <= (start2 && !frame) ? list2 : list1;
+        else if (exec) begin
+            if (jump) npc <= target;
+            else if (ret) npc <= stk[sp[2:0] - 3'd1];
+            else if (run || skip) npc <= next_pc;
+        end
+    end
 
     always @(posedge clk) begin
         flush = 1'b0;
-        f_to  = npc;
         used  = 2'd0;
         if (!WR_HANDSHAKE) wr_req <= 1'b0;
 
         if (rst) begin
             sp <= 4'd0;
             xs <= X_OFF;
-            npc <= {AW{1'b0}}; xpc <= {AW{1'b0}};
+            xpc <= {AW{1'b0}};
             in2 <= 1'b0;
             bn <= 2'd0;
             mem_req <= 1'b0;
@@ -191,7 +207,6 @@ module copper_engine #(
                 X_RUN: if (have && !hold) begin
                     used = len;
                     xpc  <= npc;
-                    npc  <= npc_n;
                     case (op)
                         OP_NEXT: ;
                         OP_WRITE: begin
@@ -205,23 +220,18 @@ module copper_engine #(
                             w_blt   <= wait_blt;
                             xs      <= X_WAIT;
                         end
-                        OP_SKIP: if (pos_rel ? t_preach : t_reach) begin
-                            flush = 1'b1; f_to = npc_s;
-                        end
-                        OP_SKIPC: if (cond(cc, flags)) begin
-                            flush = 1'b1; f_to = npc_s;
-                        end
-                        OP_JUMP: begin flush = 1'b1; f_to = target; end
-                        OP_CALL: if (sp == 4'd8) stop;
+                        OP_SKIP, OP_SKIPC: flush = skip;
+                        OP_JUMP: flush = 1'b1;
+                        OP_CALL: if (!jump) stop;
                             else begin
-                                stk[sp[2:0]] <= npc_n;
+                                stk[sp[2:0]] <= next_pc;
                                 sp <= sp + 1'b1;
-                                flush = 1'b1; f_to = target;
+                                flush = 1'b1;
                             end
-                        OP_RET: if (sp == 4'd0) stop;
+                        OP_RET: if (!ret) stop;
                             else begin
                                 sp <= sp - 1'b1;
-                                flush = 1'b1; f_to = stk[sp[2:0] - 3'd1];
+                                flush = 1'b1;
                             end
                         OP_MORE: xs <= X_MORE;
                         default: stop;                  // OP_STOP, OP_ERR, unknown
@@ -240,18 +250,12 @@ module copper_engine #(
             endcase
 
             // ---- starts and the frame restart (after run: they win)
-            if (start1 && run) begin
-                in2 <= 1'b0;
-                restart(list1);
-            end
-            if (start2 && run) begin
-                in2 <= 1'b1;
-                restart(list2);
-            end
-            if (frame && run) begin
-                in2 <= 1'b0;
-                if (!stack_keep) sp <= 4'd0;
-                restart(list1);
+            if (hold) begin
+                in2 <= start2 && !frame;
+                if (frame && !stack_keep) sp <= 4'd0;
+                xs     <= X_RUN;
+                wr_req <= 1'b0;
+                flush  = 1'b1;
             end
             if (!run) begin                // off: stopped, as by STOP (not in list 2)
                 xs  <= X_OFF;
@@ -287,7 +291,6 @@ module copper_engine #(
             end
             if (flush) begin
                 bn   <= 2'd0;
-                npc  <= f_to;
                 // A word asked for or on its way is dropped when it comes
                 if (mem_req || mem_ack || (outst && !mem_rvalid)) stale <= 1'b1;
             end else if (!mem_req && !outst && !mem_ack && !mem_rvalid && !stale
@@ -309,12 +312,4 @@ module copper_engine #(
         end
     endtask
 
-    task restart(input [AW:1] to);
-        begin
-            xs     <= X_RUN;
-            wr_req <= 1'b0;
-            flush  = 1'b1;
-            f_to   = to;
-        end
-    endtask
 endmodule
